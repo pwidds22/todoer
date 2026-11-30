@@ -47,6 +47,7 @@ function base64UrlEncode(input: Uint8Array | string): string {
 
 function pemToArrayBuffer(pem: string): ArrayBuffer {
   const clean = pem
+    .replace(/\\n/g, '\n')
     .replace(/-----BEGIN PRIVATE KEY-----/g, '')
     .replace(/-----END PRIVATE KEY-----/g, '')
     .replace(/\s+/g, '')
@@ -261,20 +262,28 @@ Deno.serve(async (req) => {
   const supabaseUrl = Deno.env.get('SUPABASE_URL')!
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
   const expectedSecret = Deno.env.get('CRON_SHARED_SECRET')
+  const supabase = createClient(supabaseUrl, serviceRoleKey)
 
-  // Fail-closed auth: accept matching x-cron-secret OR service-role bearer token
+  // Fail-closed auth: accept matching env CRON_SHARED_SECRET, Vault todoer_cron_secret, or service-role bearer
   const providedCronSecret = req.headers.get('x-cron-secret')
   const authHeader = req.headers.get('authorization')
-  const authorizedByCron = Boolean(expectedSecret && providedCronSecret === expectedSecret)
-  const authorizedByServiceRole = Boolean(authHeader && authHeader === `Bearer ${serviceRoleKey}`)
-  if (!authorizedByCron && !authorizedByServiceRole) {
+  let authorized =
+    Boolean(expectedSecret && providedCronSecret === expectedSecret) ||
+    Boolean(authHeader && authHeader === `Bearer ${serviceRoleKey}`)
+
+  if (!authorized && providedCronSecret) {
+    const { data: vaultValid } = await supabase.rpc('verify_cron_secret', {
+      p_secret: providedCronSecret,
+    })
+    if (vaultValid === true) authorized = true
+  }
+
+  if (!authorized) {
     return new Response(JSON.stringify({ error: 'Unauthorized' }), {
       status: 401,
       headers: { 'Content-Type': 'application/json' },
     })
   }
-
-  const supabase = createClient(supabaseUrl, serviceRoleKey)
 
   // APNs config (optional until Apple .p8 key is added)
   const apnsKeyPem = Deno.env.get('APNS_PRIVATE_KEY')

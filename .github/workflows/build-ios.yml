@@ -21,7 +21,7 @@ jobs:
 
       - name: Install iOS platform
         run: |
-          npm install @capacitor/ios
+          npm install --legacy-peer-deps @capacitor/ios
           npx cap add ios
 
       - name: Build web
@@ -41,6 +41,25 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string com.todoer.app" ios/App/App/Info.plist || true
           /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" ios/App/App/Info.plist || true
           /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:0 string remote-notification" ios/App/App/Info.plist || true
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("ios/App/App/AppDelegate.swift")
+          src = p.read_text()
+          if "didRegisterForRemoteNotificationsWithDeviceToken" not in src:
+              idx = src.rindex("}")
+              snippet = """
+              func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+                  NotificationCenter.default.post(name: .capacitorDidRegisterForRemoteNotifications, object: deviceToken)
+              }
+
+              func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+                  NotificationCenter.default.post(name: .capacitorDidFailToRegisterForRemoteNotifications, object: error)
+              }
+          """
+              p.write_text(src[:idx] + snippet + src[idx:])
+              print("Patched AppDelegate.swift for APNs token registration.")
+          PY
 
       - name: Install Apple certificate and provisioning profile
         if: env.BUILD_CERTIFICATE_BASE64 != ''
@@ -67,6 +86,39 @@ jobs:
 
           mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
           cp $PP_PATH ~/Library/MobileDevice/Provisioning\ Profiles
+
+          security cms -D -i "$PP_PATH" > "$RUNNER_TEMP/pp.plist"
+          python3 - "$RUNNER_TEMP/pp.plist" <<'PY'
+          import plistlib, re, sys
+          from pathlib import Path
+
+          with open(sys.argv[1], "rb") as f:
+              profile = plistlib.load(f)
+
+          profile_ent = profile.get("Entitlements", {})
+          app_ent = {}
+          if "aps-environment" in profile_ent:
+              app_ent["aps-environment"] = profile_ent["aps-environment"]
+          if profile_ent.get("com.apple.developer.usernotifications.time-sensitive"):
+              app_ent["com.apple.developer.usernotifications.time-sensitive"] = True
+
+          if app_ent:
+              ent_path = Path("ios/App/App/App.entitlements")
+              with ent_path.open("wb") as f:
+                  plistlib.dump(app_ent, f)
+              pbx_path = Path("ios/App/App.xcodeproj/project.pbxproj")
+              pbx = pbx_path.read_text()
+              if "CODE_SIGN_ENTITLEMENTS" not in pbx:
+                  pbx, count = re.subn(
+                      r'([ \t]*)(INFOPLIST_FILE = "?App/Info\.plist"?;)',
+                      r'\1CODE_SIGN_ENTITLEMENTS = App/App.entitlements;\n\1\2',
+                      pbx,
+                  )
+                  pbx_path.write_text(pbx)
+                  print(f"Configured App.entitlements ({sorted(app_ent.keys())}) in {count} build configs.")
+          else:
+              print("Provisioning profile has no aps-environment entitlement; skipping App.entitlements.")
+          PY
 
       - name: Build iOS archive
         if: env.BUILD_CERTIFICATE_BASE64 != ''
