@@ -1,13 +1,16 @@
 'use client'
 
 import { use } from 'react'
+import { usePathname } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { useQuery } from '@tanstack/react-query'
 import { TaskList } from '@/components/tasks/TaskList'
 import { CircleDot } from 'lucide-react'
 
 export default function LabelPageClient({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = use(params)
+  const { id: paramId } = use(params)
+  const pathname = usePathname()
+  const id = paramId === '_' ? pathname.split('/').filter(Boolean).pop() || '' : paramId
   const supabase = createClient()
 
   const { data: label } = useQuery({

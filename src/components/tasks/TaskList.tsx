@@ -21,7 +21,7 @@ import { TaskItem } from './TaskItem'
 import { useReorderTasks, useCompleteTask, useDeleteTask } from '@/hooks/useTasks'
 import type { Task, Project } from '@/types/database'
 import { CheckCircle2, Trash2, X } from 'lucide-react'
-import { cn } from '@/lib/utils'
+import { addDaysLocal, getLocalDateString } from '@/lib/utils'
 
 interface TaskListProps {
   tasks: (Task & { project?: Project | null })[]
@@ -34,7 +34,8 @@ function groupByDate(tasks: TaskListProps['tasks']) {
   const groups: Record<string, typeof tasks> = {}
 
   const now = new Date()
-  const todayStr = now.toISOString().split('T')[0]
+  const todayStr = getLocalDateString(now)
+  const tomorrowStr = addDaysLocal(now, 1)
 
   for (const task of tasks) {
     let key: string
@@ -44,15 +45,11 @@ function groupByDate(tasks: TaskListProps['tasks']) {
       key = 'Overdue'
     } else if (task.due_date === todayStr) {
       key = 'Today'
+    } else if (task.due_date === tomorrowStr) {
+      key = 'Tomorrow'
     } else {
       const d = new Date(task.due_date + 'T00:00:00')
-      const tomorrow = new Date(now)
-      tomorrow.setDate(tomorrow.getDate() + 1)
-      if (task.due_date === tomorrow.toISOString().split('T')[0]) {
-        key = 'Tomorrow'
-      } else {
-        key = d.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })
-      }
+      key = d.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })
     }
     if (!groups[key]) groups[key] = []
     groups[key].push(task)
@@ -61,7 +58,12 @@ function groupByDate(tasks: TaskListProps['tasks']) {
   return groups
 }
 
-export function TaskList({ tasks, emptyMessage = 'No tasks', groupBy = 'none', sortable = false }: TaskListProps) {
+export function TaskList({
+  tasks,
+  emptyMessage = 'No tasks',
+  groupBy = 'none',
+  sortable = false,
+}: TaskListProps) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const reorderTasks = useReorderTasks()
   const completeTask = useCompleteTask()
@@ -73,7 +75,7 @@ export function TaskList({ tasks, emptyMessage = 'No tasks', groupBy = 'none', s
   )
 
   const toggleSelect = useCallback((taskId: string) => {
-    setSelectedIds(prev => {
+    setSelectedIds((prev) => {
       const next = new Set(prev)
       if (next.has(taskId)) next.delete(taskId)
       else next.add(taskId)
@@ -84,14 +86,14 @@ export function TaskList({ tasks, emptyMessage = 'No tasks', groupBy = 'none', s
   const clearSelection = useCallback(() => setSelectedIds(new Set()), [])
 
   function handleBulkComplete() {
-    selectedIds.forEach(id => {
+    selectedIds.forEach((id) => {
       completeTask.mutate({ id, isCompleted: true })
     })
     clearSelection()
   }
 
   function handleBulkDelete() {
-    selectedIds.forEach(id => {
+    selectedIds.forEach((id) => {
       deleteTask.mutate(id)
     })
     clearSelection()
@@ -101,8 +103,8 @@ export function TaskList({ tasks, emptyMessage = 'No tasks', groupBy = 'none', s
     const { active, over } = event
     if (!over || active.id === over.id || !tasks) return
 
-    const oldIndex = tasks.findIndex(t => t.id === active.id)
-    const newIndex = tasks.findIndex(t => t.id === over.id)
+    const oldIndex = tasks.findIndex((t) => t.id === active.id)
+    const newIndex = tasks.findIndex((t) => t.id === over.id)
     if (oldIndex === -1 || newIndex === -1) return
 
     const reordered = arrayMove(tasks, oldIndex, newIndex)
@@ -139,10 +141,14 @@ export function TaskList({ tasks, emptyMessage = 'No tasks', groupBy = 'none', s
         <div className="space-y-4">
           {sortedKeys.map((key) => (
             <div key={key}>
-              <h3 className={`text-xs font-semibold uppercase tracking-wider px-3 py-1 ${key === 'Overdue' ? 'text-red-400' : 'text-muted-foreground'}`}>
+              <h3
+                className={`text-xs font-semibold uppercase tracking-wider px-3 py-1 ${
+                  key === 'Overdue' ? 'text-red-500' : 'text-muted-foreground'
+                }`}
+              >
                 {key} <span className="text-muted-foreground font-normal">({groups[key].length})</span>
               </h3>
-              <SortableContext items={groups[key].map(t => t.id)} strategy={verticalListSortingStrategy}>
+              <SortableContext items={groups[key].map((t) => t.id)} strategy={verticalListSortingStrategy}>
                 <div>
                   {groups[key].map((task) => (
                     <SortableTaskItem
@@ -158,7 +164,6 @@ export function TaskList({ tasks, emptyMessage = 'No tasks', groupBy = 'none', s
             </div>
           ))}
 
-          {/* Bulk action bar */}
           <BulkActionBar
             count={selectedIds.size}
             onComplete={handleBulkComplete}
@@ -170,12 +175,11 @@ export function TaskList({ tasks, emptyMessage = 'No tasks', groupBy = 'none', s
     )
   }
 
-  // Sortable list
   if (sortable) {
     return (
       <>
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-          <SortableContext items={tasks.map(t => t.id)} strategy={verticalListSortingStrategy}>
+          <SortableContext items={tasks.map((t) => t.id)} strategy={verticalListSortingStrategy}>
             {tasks.map((task) => (
               <SortableTaskItem
                 key={task.id}
@@ -198,7 +202,6 @@ export function TaskList({ tasks, emptyMessage = 'No tasks', groupBy = 'none', s
     )
   }
 
-  // Default: non-sortable flat list (e.g. upcoming, search results)
   return (
     <>
       <div>
@@ -223,7 +226,12 @@ export function TaskList({ tasks, emptyMessage = 'No tasks', groupBy = 'none', s
   )
 }
 
-function BulkActionBar({ count, onComplete, onDelete, onClear }: {
+function BulkActionBar({
+  count,
+  onComplete,
+  onDelete,
+  onClear,
+}: {
   count: number
   onComplete: () => void
   onDelete: () => void
@@ -232,7 +240,7 @@ function BulkActionBar({ count, onComplete, onDelete, onClear }: {
   if (count === 0) return null
 
   return (
-    <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50">
+    <div className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-50">
       <div className="flex items-center gap-2 bg-card border border-border rounded-xl shadow-2xl px-4 py-2.5">
         <span className="text-sm font-medium mr-2">{count} selected</span>
         <button
@@ -250,6 +258,7 @@ function BulkActionBar({ count, onComplete, onDelete, onClear }: {
         <button
           onClick={onClear}
           className="p-1.5 text-muted-foreground hover:text-foreground rounded-lg hover:bg-accent transition-colors"
+          aria-label="Clear selection"
         >
           <X className="h-3.5 w-3.5" />
         </button>

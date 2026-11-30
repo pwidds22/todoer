@@ -9,13 +9,15 @@ import { Hash, Plus, Star, MoreHorizontal, Pencil, Archive, Trash2, X, AlertTria
 import { useUpdateProject } from '@/hooks/useProjects'
 import { cn } from '@/lib/utils'
 import type { Project } from '@/types/database'
-import { useRouter } from 'next/navigation'
+import { useRouter, usePathname } from 'next/navigation'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useAcceptedConnections, useProjectShares, useShareProject, useUnshareProject } from '@/hooks/useSharing'
 import { useAuth } from '@/hooks/useAuth'
 
 export default function ProjectPageClient({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = use(params)
+  const { id: paramId } = use(params)
+  const pathname = usePathname()
+  const id = paramId === '_' ? pathname.split('/').filter(Boolean).pop() || '' : paramId
   const { data: project } = useProject(id)
   const { data: tasks, isLoading } = useTasks({ projectId: id, isCompleted: false })
   const { data: sections } = useSections(id)

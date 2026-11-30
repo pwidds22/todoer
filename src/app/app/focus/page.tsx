@@ -1,344 +1,208 @@
 'use client'
 
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
-import { useTasks } from '@/hooks/useTasks'
-import { Timer, Play, Pause, RotateCcw, Coffee, Target, ChevronDown, Check, X, Settings } from 'lucide-react'
+import { useState, useEffect, useRef, useMemo } from 'react'
+import { useTasks, useCompleteTask } from '@/hooks/useTasks'
+import {
+  useTimerStore,
+  getElapsedMs,
+  type SessionType,
+  type FocusSettings,
+} from '@/stores/timer-store'
+import { formatTimerClock } from '@/components/focus/GlobalTimerBar'
+import { PRIORITY_COLORS, priorityToBadge, getLocalDateString } from '@/lib/utils'
+import { createClient } from '@/lib/supabase/client'
+import { useQuery } from '@tanstack/react-query'
+import { toast } from 'sonner'
+import {
+  Timer,
+  Play,
+  Pause,
+  RotateCcw,
+  Coffee,
+  Target,
+  ChevronDown,
+  Check,
+  X,
+  Settings,
+  Flame,
+  Infinity as InfinityIcon,
+  CheckCircle2,
+} from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
 
-// --- Types ---
-
-type SessionType = 'focus' | 'shortBreak' | 'longBreak'
-
-interface SessionConfig {
-  label: string
-  minutes: number
-  color: string
-  icon: React.ReactNode
-}
-
-interface FocusSettings {
-  focusMinutes: number
-  shortBreakMinutes: number
-  longBreakMinutes: number
-  longBreakInterval: number
-  autoStartBreaks: boolean
-  autoStartFocus: boolean
-}
-
-// --- Constants ---
-
-const DEFAULT_SETTINGS: FocusSettings = {
-  focusMinutes: 25,
-  shortBreakMinutes: 5,
-  longBreakMinutes: 15,
-  longBreakInterval: 4,
-  autoStartBreaks: false,
-  autoStartFocus: false,
-}
-
-const STORAGE_KEY = 'todoer-focus-sessions'
-const STORAGE_SETTINGS_KEY = 'todoer-focus-settings'
-
-function loadSettings(): FocusSettings {
-  try {
-    const raw = localStorage.getItem(STORAGE_SETTINGS_KEY)
-    if (!raw) return DEFAULT_SETTINGS
-    const parsed = JSON.parse(raw)
-    return { ...DEFAULT_SETTINGS, ...parsed }
-  } catch {
-    return DEFAULT_SETTINGS
-  }
-}
-
-function saveSettings(settings: FocusSettings) {
-  try {
-    localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings))
-  } catch {
-    // localStorage not available
-  }
-}
-
-function buildSessionConfigs(settings: FocusSettings): Record<SessionType, SessionConfig> {
-  return {
-    focus: { label: 'Focus', minutes: settings.focusMinutes, color: '#7c3aed', icon: <Target className="h-4 w-4" /> },
-    shortBreak: { label: 'Short Break', minutes: settings.shortBreakMinutes, color: '#22c55e', icon: <Coffee className="h-4 w-4" /> },
-    longBreak: { label: 'Long Break', minutes: settings.longBreakMinutes, color: '#3b82f6', icon: <Coffee className="h-4 w-4" /> },
-  }
-}
-
-const CIRCLE_RADIUS = 120
+const CIRCLE_RADIUS = 118
 const CIRCLE_CIRCUMFERENCE = 2 * Math.PI * CIRCLE_RADIUS
 
-// --- Audio ---
+const supabase = createClient()
 
-function playCompletionSound() {
-  try {
-    const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)()
+function useTodayFocusSessions() {
+  const todayStr = getLocalDateString(new Date())
+  const startOfTodayIso = new Date(`${todayStr}T00:00:00`).toISOString()
 
-    // Rising three-tone chime
-    const notes = [523.25, 659.25, 783.99] // C5, E5, G5
-    notes.forEach((freq, i) => {
-      const osc = audioCtx.createOscillator()
-      const gain = audioCtx.createGain()
-      osc.connect(gain)
-      gain.connect(audioCtx.destination)
-      osc.frequency.setValueAtTime(freq, audioCtx.currentTime + i * 0.15)
-      osc.type = 'sine'
-      gain.gain.setValueAtTime(0.25, audioCtx.currentTime + i * 0.15)
-      gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + i * 0.15 + 0.4)
-      osc.start(audioCtx.currentTime + i * 0.15)
-      osc.stop(audioCtx.currentTime + i * 0.15 + 0.4)
-    })
-  } catch {
-    // AudioContext not available
-  }
+  return useQuery({
+    queryKey: ['pomodoro_sessions', 'today', todayStr],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from('pomodoro_sessions')
+        .select('id, actual, duration, type, task_id, started_at')
+        .eq('type', 'focus')
+        .eq('completed', true)
+        .gte('started_at', startOfTodayIso)
+      if (error) return []
+      return data || []
+    },
+  })
 }
-
-// --- LocalStorage helpers ---
-
-function getTodaySessions(): number {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return 0
-    const data = JSON.parse(raw)
-    const today = new Date().toISOString().split('T')[0]
-    return data[today] || 0
-  } catch {
-    return 0
-  }
-}
-
-function incrementTodaySessions(): number {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    const data = raw ? JSON.parse(raw) : {}
-    const today = new Date().toISOString().split('T')[0]
-
-    // Clean up entries older than 7 days
-    const cutoff = new Date(Date.now() - 7 * 86400000).toISOString().split('T')[0]
-    for (const key of Object.keys(data)) {
-      if (key < cutoff) delete data[key]
-    }
-
-    data[today] = (data[today] || 0) + 1
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data))
-    return data[today]
-  } catch {
-    return 0
-  }
-}
-
-// --- Component ---
 
 export default function FocusPage() {
   const { data: tasks, isLoading } = useTasks({ isCompleted: false })
+  const completeTask = useCompleteTask()
+  const { data: todayRemoteSessions = [] } = useTodayFocusSessions()
 
-  // Settings state
-  const [settings, setSettings] = useState<FocusSettings>(DEFAULT_SETTINGS)
+  const mode = useTimerStore((s) => s.mode)
+  const sessionType = useTimerStore((s) => s.sessionType)
+  const status = useTimerStore((s) => s.status)
+  const accumulatedMs = useTimerStore((s) => s.accumulatedMs)
+  const segmentStartMs = useTimerStore((s) => s.segmentStartMs)
+  const plannedSeconds = useTimerStore((s) => s.plannedSeconds)
+  const selectedTaskId = useTimerStore((s) => s.taskId)
+  const completedFocusToday = useTimerStore((s) => s.completedFocusToday)
+  const settings = useTimerStore((s) => s.settings)
+
+  const setMode = useTimerStore((s) => s.setMode)
+  const setSessionType = useTimerStore((s) => s.setSessionType)
+  const selectTask = useTimerStore((s) => s.selectTask)
+  const start = useTimerStore((s) => s.start)
+  const pause = useTimerStore((s) => s.pause)
+  const reset = useTimerStore((s) => s.reset)
+  const finishSession = useTimerStore((s) => s.finishSession)
+  const updateSettings = useTimerStore((s) => s.updateSettings)
+  const resetSettings = useTimerStore((s) => s.resetSettings)
+
+  const [nowMs, setNowMs] = useState(() => Date.now())
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [pendingSettings, setPendingSettings] = useState<FocusSettings>(DEFAULT_SETTINGS)
-
-  const sessionConfigs = useMemo(() => buildSessionConfigs(settings), [settings])
-
-  // Timer state
-  const [sessionType, setSessionType] = useState<SessionType>('focus')
-  const [timeLeft, setTimeLeft] = useState(DEFAULT_SETTINGS.focusMinutes * 60)
-  const [isRunning, setIsRunning] = useState(false)
-  const [completedSessions, setCompletedSessions] = useState(0)
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
   const [taskDropdownOpen, setTaskDropdownOpen] = useState(false)
-  const [sessionJustCompleted, setSessionJustCompleted] = useState(false)
 
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
   const settingsPanelRef = useRef<HTMLDivElement>(null)
 
-  const totalSeconds = sessionConfigs[sessionType].minutes * 60
-  const progress = (totalSeconds - timeLeft) / totalSeconds
-  const dashOffset = CIRCLE_CIRCUMFERENCE * (1 - progress)
-
-  const minutes = Math.floor(timeLeft / 60)
-  const seconds = timeLeft % 60
-  const displayTime = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
-
-  const activeColor = sessionConfigs[sessionType].color
-
-  const selectedTask = tasks?.find(t => t.id === selectedTaskId)
-
-  // Load settings and sessions from localStorage on mount
+  // Local display tick while active
   useEffect(() => {
-    const stored = loadSettings()
-    setSettings(stored)
-    setPendingSettings(stored)
-    setTimeLeft(stored.focusMinutes * 60)
-    setCompletedSessions(getTodaySessions())
-  }, [])
+    if (status !== 'running' && status !== 'overtime') return
+    setNowMs(Date.now())
+    const id = setInterval(() => setNowMs(Date.now()), 500)
+    return () => clearInterval(id)
+  }, [status])
 
-  // Close dropdown on outside click
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
         setTaskDropdownOpen(false)
+      }
+      if (settingsPanelRef.current && !settingsPanelRef.current.contains(e.target as Node)) {
+        setSettingsOpen(false)
       }
     }
     document.addEventListener('mousedown', handleClickOutside)
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [])
 
-  // Close settings panel on outside click
-  useEffect(() => {
-    function handleClickOutside(e: MouseEvent) {
-      if (settingsPanelRef.current && !settingsPanelRef.current.contains(e.target as Node)) {
-        setSettingsOpen(false)
-      }
-    }
-    if (settingsOpen) {
-      document.addEventListener('mousedown', handleClickOutside)
-      return () => document.removeEventListener('mousedown', handleClickOutside)
-    }
-  }, [settingsOpen])
+  const sessionConfigs = useMemo(
+    () => ({
+      focus: {
+        label: 'Focus',
+        minutes: settings.focusMinutes,
+        color: '#6366f1',
+        icon: <Target className="h-4 w-4" />,
+      },
+      shortBreak: {
+        label: 'Short Break',
+        minutes: settings.shortBreakMinutes,
+        color: '#10b981',
+        icon: <Coffee className="h-4 w-4" />,
+      },
+      longBreak: {
+        label: 'Long Break',
+        minutes: settings.longBreakMinutes,
+        color: '#3b82f6',
+        icon: <Coffee className="h-4 w-4" />,
+      },
+    }),
+    [settings.focusMinutes, settings.shortBreakMinutes, settings.longBreakMinutes]
+  )
 
-  // Apply settings changes
-  function applySettings(newSettings: FocusSettings) {
-    setSettings(newSettings)
-    saveSettings(newSettings)
-    // If the timer is not running, update timeLeft to reflect new durations
-    if (!isRunning) {
-      const configs = buildSessionConfigs(newSettings)
-      setTimeLeft(configs[sessionType].minutes * 60)
-    }
+  const elapsedMs = getElapsedMs({ status, accumulatedMs, segmentStartMs }, nowMs)
+  const elapsedSeconds = Math.floor(elapsedMs / 1000)
+  const isOvertime =
+    mode === 'pomodoro' &&
+    (status === 'overtime' || (status !== 'idle' && elapsedSeconds >= plannedSeconds))
+  const isActive = status === 'running' || status === 'overtime'
+
+  let displayTime: string
+  let subtitle: string
+  let progress: number
+
+  if (mode === 'stopwatch') {
+    displayTime = formatTimerClock(elapsedSeconds)
+    subtitle = status === 'idle' ? 'Open-ended Flowtime' : 'Flow Stopwatch'
+    progress = ((elapsedSeconds % 3600) / 3600)
+  } else if (isOvertime) {
+    const overtimeSec = Math.max(0, elapsedSeconds - plannedSeconds)
+    displayTime = `+${formatTimerClock(overtimeSec)}`
+    subtitle = `Flowtime Overtime (${Math.floor(elapsedSeconds / 60)}m total)`
+    progress = 1
+  } else {
+    const remainingSec = Math.max(0, plannedSeconds - elapsedSeconds)
+    displayTime = formatTimerClock(remainingSec)
+    subtitle = sessionConfigs[sessionType].label
+    progress = plannedSeconds > 0 ? Math.min(1, elapsedSeconds / plannedSeconds) : 0
   }
 
-  function handleResetDefaults() {
-    setPendingSettings(DEFAULT_SETTINGS)
-    applySettings(DEFAULT_SETTINGS)
-  }
+  const dashOffset = CIRCLE_CIRCUMFERENCE * (1 - progress)
+  const activeColor = isOvertime
+    ? '#10b981'
+    : mode === 'stopwatch'
+      ? '#8b5cf6'
+      : sessionConfigs[sessionType].color
+
+  const selectedTask = tasks?.find((t) => t.id === selectedTaskId) || null
+  const todaySessionsCount = Math.max(completedFocusToday, todayRemoteSessions.length)
+  const todayFocusMinutes = Math.round(
+    todayRemoteSessions.reduce((acc, s) => acc + (s.actual || s.duration || 0), 0) / 60
+  )
 
   function handleSettingChange<K extends keyof FocusSettings>(key: K, value: FocusSettings[K]) {
-    const updated = { ...pendingSettings, [key]: value }
-    setPendingSettings(updated)
-    applySettings(updated)
+    updateSettings({ [key]: value } as Partial<FocusSettings>)
   }
 
-  // Timer countdown
-  useEffect(() => {
-    if (!isRunning) {
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current)
-        intervalRef.current = null
-      }
-      return
-    }
-
-    intervalRef.current = setInterval(() => {
-      setTimeLeft(prev => {
-        if (prev <= 1) {
-          setIsRunning(false)
-          handleSessionComplete()
-          return 0
-        }
-        return prev - 1
+  function handleFinishAndLog() {
+    const record = finishSession()
+    if (record) {
+      const mins = Math.max(1, Math.round(record.actualSeconds / 60))
+      toast.success(`Logged ${mins}m focus session`, {
+        description: record.taskTitle || undefined,
       })
-    }, 1000)
-
-    return () => {
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current)
-        intervalRef.current = null
-      }
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isRunning])
-
-  // Update document title with timer
-  useEffect(() => {
-    if (isRunning) {
-      document.title = `${displayTime} - ${sessionConfigs[sessionType].label} | Todoer`
-    } else {
-      document.title = 'Focus | Todoer'
-    }
-    return () => { document.title = 'Todoer' }
-  }, [displayTime, isRunning, sessionType, sessionConfigs])
-
-  const handleSessionComplete = useCallback(() => {
-    playCompletionSound()
-    setSessionJustCompleted(true)
-    setTimeout(() => setSessionJustCompleted(false), 3000)
-
-    if (sessionType === 'focus') {
-      const newCount = incrementTodaySessions()
-      setCompletedSessions(newCount)
-
-      // After N focus sessions (from settings), suggest long break; otherwise short break
-      const nextType = newCount % settings.longBreakInterval === 0 ? 'longBreak' : 'shortBreak'
-      switchSession(nextType)
-
-      // Auto-start breaks if enabled
-      if (settings.autoStartBreaks) {
-        setTimeout(() => setIsRunning(true), 500)
-      }
-    } else {
-      // After a break, go back to focus
-      switchSession('focus')
-
-      // Auto-start focus if enabled
-      if (settings.autoStartFocus) {
-        setTimeout(() => setIsRunning(true), 500)
-      }
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionType, settings])
-
-  function switchSession(type: SessionType) {
-    setSessionType(type)
-    setTimeLeft(sessionConfigs[type].minutes * 60)
-    setIsRunning(false)
-  }
-
-  function toggleTimer() {
-    setIsRunning(prev => !prev)
-  }
-
-  function resetTimer() {
-    setIsRunning(false)
-    setTimeLeft(sessionConfigs[sessionType].minutes * 60)
-  }
-
-  function selectTask(taskId: string | null) {
-    setSelectedTaskId(taskId)
-    setTaskDropdownOpen(false)
-  }
-
-  // Priority indicator colors matching Todoist
-  function priorityColor(priority: number | null) {
-    switch (priority) {
-      case 4: return 'text-red-500'
-      case 3: return 'text-orange-500'
-      case 2: return 'text-blue-500'
-      default: return 'text-zinc-500'
     }
   }
 
   return (
-    <div className="max-w-3xl mx-auto p-6">
+    <div className="max-w-3xl mx-auto p-4 sm:p-6">
       {/* Header */}
-      <div className="mb-8 relative">
+      <div className="mb-6 relative">
         <div className="flex items-center gap-3 mb-1">
-          <Timer className="h-6 w-6 text-purple-500" />
+          <Timer className="h-6 w-6 text-primary" />
           <h1 className="text-2xl font-bold">Focus</h1>
           <button
-            onClick={() => {
-              setPendingSettings(settings)
-              setSettingsOpen(prev => !prev)
-            }}
-            className="ml-auto p-2 rounded-lg hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 transition-colors"
+            onClick={() => setSettingsOpen((prev) => !prev)}
+            className="ml-auto p-2 rounded-lg hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
             title="Timer settings"
+            aria-label="Timer settings"
           >
             <Settings className="h-5 w-5" />
           </button>
         </div>
         <p className="text-sm text-muted-foreground ml-9">
-          Stay focused with the Pomodoro technique
+          Runs across views and while your iPhone is locked
         </p>
 
         {/* Settings Panel */}
@@ -349,153 +213,126 @@ export default function FocusPage() {
               initial={{ opacity: 0, y: -8, scale: 0.96 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: -8, scale: 0.96 }}
-              transition={{ duration: 0.2, ease: 'easeOut' }}
-              className="absolute right-0 top-full mt-2 z-50 w-80 bg-zinc-900 border border-zinc-700 rounded-xl shadow-2xl overflow-hidden"
+              transition={{ duration: 0.18 }}
+              className="absolute right-0 top-full mt-2 z-50 w-80 bg-popover border border-border rounded-xl shadow-2xl overflow-hidden"
             >
-              {/* Panel header */}
-              <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-700/50">
-                <h3 className="text-sm font-semibold text-zinc-200">Timer Settings</h3>
+              <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+                <h3 className="text-sm font-semibold">Timer Settings</h3>
                 <button
                   onClick={() => setSettingsOpen(false)}
-                  className="p-1 rounded-lg hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 transition-colors"
+                  className="p-1 rounded-lg hover:bg-accent text-muted-foreground hover:text-foreground"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
 
-              {/* Panel body */}
-              <div className="p-4 space-y-5">
-                {/* Focus duration */}
+              <div className="p-4 space-y-4">
                 <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <label className="text-xs font-medium text-zinc-400 uppercase tracking-wide">Focus Duration</label>
-                    <span className="text-sm font-mono text-purple-400">{pendingSettings.focusMinutes} min</span>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-xs font-medium text-muted-foreground uppercase">
+                      Focus Duration
+                    </label>
+                    <span className="text-sm font-mono text-primary">{settings.focusMinutes}m</span>
                   </div>
                   <input
                     type="range"
-                    min={1}
-                    max={60}
-                    value={pendingSettings.focusMinutes}
+                    min={5}
+                    max={90}
+                    step={5}
+                    value={settings.focusMinutes}
                     onChange={(e) => handleSettingChange('focusMinutes', Number(e.target.value))}
-                    className="w-full h-1.5 rounded-full appearance-none cursor-pointer bg-zinc-700 accent-purple-500
-                      [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-purple-500 [&::-webkit-slider-thumb]:shadow-md [&::-webkit-slider-thumb]:cursor-pointer
-                      [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-purple-500 [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:shadow-md [&::-moz-range-thumb]:cursor-pointer"
+                    className="w-full accent-primary cursor-pointer"
                   />
-                  <div className="flex justify-between text-[10px] text-zinc-600 mt-0.5">
-                    <span>1</span>
-                    <span>60</span>
-                  </div>
                 </div>
 
-                {/* Short break duration */}
                 <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <label className="text-xs font-medium text-zinc-400 uppercase tracking-wide">Short Break</label>
-                    <span className="text-sm font-mono text-green-400">{pendingSettings.shortBreakMinutes} min</span>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-xs font-medium text-muted-foreground uppercase">
+                      Short Break
+                    </label>
+                    <span className="text-sm font-mono text-emerald-500">
+                      {settings.shortBreakMinutes}m
+                    </span>
                   </div>
                   <input
                     type="range"
                     min={1}
                     max={30}
-                    value={pendingSettings.shortBreakMinutes}
-                    onChange={(e) => handleSettingChange('shortBreakMinutes', Number(e.target.value))}
-                    className="w-full h-1.5 rounded-full appearance-none cursor-pointer bg-zinc-700 accent-green-500
-                      [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-green-500 [&::-webkit-slider-thumb]:shadow-md [&::-webkit-slider-thumb]:cursor-pointer
-                      [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-green-500 [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:shadow-md [&::-moz-range-thumb]:cursor-pointer"
+                    value={settings.shortBreakMinutes}
+                    onChange={(e) =>
+                      handleSettingChange('shortBreakMinutes', Number(e.target.value))
+                    }
+                    className="w-full accent-emerald-500 cursor-pointer"
                   />
-                  <div className="flex justify-between text-[10px] text-zinc-600 mt-0.5">
-                    <span>1</span>
-                    <span>30</span>
-                  </div>
                 </div>
 
-                {/* Long break duration */}
                 <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <label className="text-xs font-medium text-zinc-400 uppercase tracking-wide">Long Break</label>
-                    <span className="text-sm font-mono text-blue-400">{pendingSettings.longBreakMinutes} min</span>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-xs font-medium text-muted-foreground uppercase">
+                      Long Break
+                    </label>
+                    <span className="text-sm font-mono text-blue-500">
+                      {settings.longBreakMinutes}m
+                    </span>
                   </div>
                   <input
                     type="range"
-                    min={1}
-                    max={60}
-                    value={pendingSettings.longBreakMinutes}
-                    onChange={(e) => handleSettingChange('longBreakMinutes', Number(e.target.value))}
-                    className="w-full h-1.5 rounded-full appearance-none cursor-pointer bg-zinc-700 accent-blue-500
-                      [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-blue-500 [&::-webkit-slider-thumb]:shadow-md [&::-webkit-slider-thumb]:cursor-pointer
-                      [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-blue-500 [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:shadow-md [&::-moz-range-thumb]:cursor-pointer"
+                    min={5}
+                    max={45}
+                    step={5}
+                    value={settings.longBreakMinutes}
+                    onChange={(e) =>
+                      handleSettingChange('longBreakMinutes', Number(e.target.value))
+                    }
+                    className="w-full accent-blue-500 cursor-pointer"
                   />
-                  <div className="flex justify-between text-[10px] text-zinc-600 mt-0.5">
-                    <span>1</span>
-                    <span>60</span>
-                  </div>
                 </div>
 
-                {/* Long break interval */}
                 <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <label className="text-xs font-medium text-zinc-400 uppercase tracking-wide">Long Break Every</label>
-                    <span className="text-sm font-mono text-zinc-300">{pendingSettings.longBreakInterval} sessions</span>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-xs font-medium text-muted-foreground uppercase">
+                      Long Break Every
+                    </label>
+                    <span className="text-sm font-mono text-foreground">
+                      {settings.longBreakInterval} sessions
+                    </span>
                   </div>
                   <input
                     type="range"
                     min={2}
-                    max={10}
-                    value={pendingSettings.longBreakInterval}
-                    onChange={(e) => handleSettingChange('longBreakInterval', Number(e.target.value))}
-                    className="w-full h-1.5 rounded-full appearance-none cursor-pointer bg-zinc-700 accent-purple-500
-                      [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-purple-500 [&::-webkit-slider-thumb]:shadow-md [&::-webkit-slider-thumb]:cursor-pointer
-                      [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-purple-500 [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:shadow-md [&::-moz-range-thumb]:cursor-pointer"
+                    max={8}
+                    value={settings.longBreakInterval}
+                    onChange={(e) =>
+                      handleSettingChange('longBreakInterval', Number(e.target.value))
+                    }
+                    className="w-full accent-primary cursor-pointer"
                   />
-                  <div className="flex justify-between text-[10px] text-zinc-600 mt-0.5">
-                    <span>2</span>
-                    <span>10</span>
-                  </div>
                 </div>
 
-                {/* Divider */}
-                <div className="border-t border-zinc-700/50" />
-
-                {/* Auto-start breaks */}
-                <div className="flex items-center justify-between">
-                  <label className="text-sm text-zinc-300">Auto-start breaks</label>
-                  <button
-                    onClick={() => handleSettingChange('autoStartBreaks', !pendingSettings.autoStartBreaks)}
-                    className={`relative w-10 h-[22px] rounded-full transition-colors duration-200 ${
-                      pendingSettings.autoStartBreaks ? 'bg-purple-500' : 'bg-zinc-700'
-                    }`}
-                  >
-                    <motion.div
-                      className="absolute top-[3px] left-[3px] w-4 h-4 rounded-full bg-white shadow-sm"
-                      animate={{ x: pendingSettings.autoStartBreaks ? 18 : 0 }}
-                      transition={{ type: 'spring', stiffness: 500, damping: 30 }}
-                    />
-                  </button>
-                </div>
-
-                {/* Auto-start focus */}
-                <div className="flex items-center justify-between">
-                  <label className="text-sm text-zinc-300">Auto-start focus</label>
-                  <button
-                    onClick={() => handleSettingChange('autoStartFocus', !pendingSettings.autoStartFocus)}
-                    className={`relative w-10 h-[22px] rounded-full transition-colors duration-200 ${
-                      pendingSettings.autoStartFocus ? 'bg-purple-500' : 'bg-zinc-700'
-                    }`}
-                  >
-                    <motion.div
-                      className="absolute top-[3px] left-[3px] w-4 h-4 rounded-full bg-white shadow-sm"
-                      animate={{ x: pendingSettings.autoStartFocus ? 18 : 0 }}
-                      transition={{ type: 'spring', stiffness: 500, damping: 30 }}
-                    />
-                  </button>
+                <div className="border-t border-border pt-3 space-y-3">
+                  <ToggleRow
+                    label="Flowtime Overtime"
+                    hint="Keep counting past 0:00 if you are in flow"
+                    checked={settings.overtimeEnabled}
+                    onChange={(v) => handleSettingChange('overtimeEnabled', v)}
+                  />
+                  <ToggleRow
+                    label="Auto-start breaks"
+                    checked={settings.autoStartBreaks}
+                    onChange={(v) => handleSettingChange('autoStartBreaks', v)}
+                  />
+                  <ToggleRow
+                    label="Auto-start focus"
+                    checked={settings.autoStartFocus}
+                    onChange={(v) => handleSettingChange('autoStartFocus', v)}
+                  />
                 </div>
               </div>
 
-              {/* Panel footer */}
-              <div className="px-4 py-3 border-t border-zinc-700/50">
+              <div className="px-4 py-3 border-t border-border">
                 <button
-                  onClick={handleResetDefaults}
-                  className="w-full text-sm text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 py-2 rounded-lg transition-colors"
+                  onClick={resetSettings}
+                  className="w-full text-sm text-muted-foreground hover:text-foreground hover:bg-accent py-2 rounded-lg transition-colors"
                 >
                   Reset to defaults
                 </button>
@@ -505,50 +342,72 @@ export default function FocusPage() {
         </AnimatePresence>
       </div>
 
-      {/* Session type toggle */}
-      <div className="flex justify-center mb-8">
-        <div className="inline-flex bg-zinc-800/60 rounded-xl p-1 gap-1">
-          {(Object.keys(sessionConfigs) as SessionType[]).map(type => (
-            <button
-              key={type}
-              onClick={() => {
-                if (!isRunning) switchSession(type)
-              }}
-              className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 ${
-                sessionType === type
-                  ? 'bg-zinc-700 text-white shadow-sm'
-                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-700/50'
-              } ${isRunning && sessionType !== type ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}
-            >
-              {sessionConfigs[type].icon}
-              {sessionConfigs[type].label}
-            </button>
-          ))}
+      {/* Mode Switcher: Pomodoro vs Flow Stopwatch */}
+      <div className="flex justify-center mb-4">
+        <div className="inline-flex bg-accent/70 border border-border rounded-xl p-1 gap-1">
+          <button
+            onClick={() => setMode('pomodoro')}
+            disabled={isActive}
+            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+              mode === 'pomodoro'
+                ? 'bg-card text-foreground shadow-sm'
+                : 'text-muted-foreground hover:text-foreground'
+            } ${isActive && mode !== 'pomodoro' ? 'opacity-40 cursor-not-allowed' : ''}`}
+          >
+            <Timer className="h-3.5 w-3.5" /> Pomodoro
+          </button>
+          <button
+            onClick={() => setMode('stopwatch')}
+            disabled={isActive}
+            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+              mode === 'stopwatch'
+                ? 'bg-card text-foreground shadow-sm'
+                : 'text-muted-foreground hover:text-foreground'
+            } ${isActive && mode !== 'stopwatch' ? 'opacity-40 cursor-not-allowed' : ''}`}
+          >
+            <InfinityIcon className="h-3.5 w-3.5" /> Flow Stopwatch
+          </button>
         </div>
       </div>
 
-      {/* Timer display */}
-      <div className="flex flex-col items-center mb-8">
-        <motion.div
-          className="relative"
-          animate={sessionJustCompleted ? { scale: [1, 1.05, 1] } : {}}
-          transition={{ duration: 0.5 }}
-        >
-          <svg width="280" height="280" className="transform -rotate-90">
-            {/* Background circle */}
+      {/* Session Type Tabs (Pomodoro mode) */}
+      {mode === 'pomodoro' && (
+        <div className="flex justify-center mb-6">
+          <div className="inline-flex bg-card border border-border rounded-xl p-1 gap-1">
+            {(Object.keys(sessionConfigs) as SessionType[]).map((type) => (
+              <button
+                key={type}
+                onClick={() => !isActive && setSessionType(type)}
+                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition-all ${
+                  sessionType === type
+                    ? 'bg-accent text-foreground shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground'
+                } ${isActive && sessionType !== type ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}
+              >
+                {sessionConfigs[type].icon}
+                {sessionConfigs[type].label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Timer Ring */}
+      <div className="flex flex-col items-center mb-6">
+        <div className="relative">
+          <svg width="268" height="268" className="transform -rotate-90">
             <circle
-              cx="140"
-              cy="140"
+              cx="134"
+              cy="134"
               r={CIRCLE_RADIUS}
               fill="none"
               stroke="currentColor"
-              className="text-zinc-800"
+              className="text-accent"
               strokeWidth="8"
             />
-            {/* Progress circle */}
-            <motion.circle
-              cx="140"
-              cy="140"
+            <circle
+              cx="134"
+              cy="134"
               r={CIRCLE_RADIUS}
               fill="none"
               stroke={activeColor}
@@ -556,67 +415,46 @@ export default function FocusPage() {
               strokeLinecap="round"
               strokeDasharray={CIRCLE_CIRCUMFERENCE}
               strokeDashoffset={dashOffset}
-              initial={false}
-              animate={{ strokeDashoffset: dashOffset }}
-              transition={{ duration: 0.5, ease: 'easeInOut' }}
+              style={{ transition: 'stroke-dashoffset 0.35s ease' }}
             />
           </svg>
 
-          {/* Time display in center */}
-          <div className="absolute inset-0 flex flex-col items-center justify-center">
-            <AnimatePresence mode="wait">
-              <motion.span
-                key={displayTime}
-                initial={{ opacity: 0.6, y: 2 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0.6, y: -2 }}
-                transition={{ duration: 0.15 }}
-                className="text-5xl font-mono font-bold tracking-wider text-zinc-100"
-              >
-                {displayTime}
-              </motion.span>
-            </AnimatePresence>
-            <span className="text-sm text-zinc-400 mt-1">
-              {sessionConfigs[sessionType].label}
+          <div className="absolute inset-0 flex flex-col items-center justify-center px-6 text-center">
+            {isOvertime && (
+              <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-500 mb-1">
+                <Flame className="h-3.5 w-3.5" /> In Flow
+              </span>
+            )}
+            <span className="text-5xl font-mono font-bold tracking-wider tabular-nums text-foreground">
+              {displayTime}
             </span>
+            <span className="text-xs sm:text-sm text-muted-foreground mt-1.5">{subtitle}</span>
           </div>
-        </motion.div>
-
-        {/* Completion flash */}
-        <AnimatePresence>
-          {sessionJustCompleted && (
-            <motion.div
-              initial={{ opacity: 0, y: -10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              className="mt-2 px-4 py-1.5 rounded-full text-sm font-medium"
-              style={{ backgroundColor: `${activeColor}20`, color: activeColor }}
-            >
-              Session complete!
-            </motion.div>
-          )}
-        </AnimatePresence>
+        </div>
       </div>
 
       {/* Controls */}
-      <div className="flex items-center justify-center gap-4 mb-8">
+      <div className="flex items-center justify-center gap-4 mb-6">
         <motion.button
           whileTap={{ scale: 0.92 }}
-          onClick={resetTimer}
-          className="p-3 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white transition-colors"
+          onClick={reset}
+          disabled={status === 'idle'}
+          className="p-3 rounded-full bg-card border border-border hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40 transition-colors"
           title="Reset"
+          aria-label="Reset timer"
         >
           <RotateCcw className="h-5 w-5" />
         </motion.button>
 
         <motion.button
           whileTap={{ scale: 0.92 }}
-          onClick={toggleTimer}
-          className="p-5 rounded-full text-white shadow-lg transition-all duration-200"
+          onClick={() => (isActive ? pause() : start())}
+          className="p-5 rounded-full text-white shadow-lg transition-all"
           style={{ backgroundColor: activeColor }}
-          title={isRunning ? 'Pause' : 'Start'}
+          title={isActive ? 'Pause' : 'Start'}
+          aria-label={isActive ? 'Pause timer' : 'Start timer'}
         >
-          {isRunning ? (
+          {isActive ? (
             <Pause className="h-7 w-7" fill="currentColor" />
           ) : (
             <Play className="h-7 w-7 ml-0.5" fill="currentColor" />
@@ -625,110 +463,131 @@ export default function FocusPage() {
 
         <motion.button
           whileTap={{ scale: 0.92 }}
-          onClick={resetTimer}
-          className="p-3 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white transition-colors opacity-0 pointer-events-none"
-          aria-hidden
+          onClick={handleFinishAndLog}
+          disabled={status === 'idle'}
+          className={`flex items-center gap-1.5 px-4 py-3 rounded-full text-sm font-medium transition-colors ${
+            isOvertime || (mode === 'stopwatch' && elapsedSeconds >= 60)
+              ? 'bg-emerald-600 text-white hover:bg-emerald-500 shadow-md'
+              : 'bg-card border border-border text-muted-foreground hover:text-foreground hover:bg-accent disabled:opacity-40'
+          }`}
+          title="Finish and log session"
         >
-          <RotateCcw className="h-5 w-5" />
+          <Check className="h-4 w-4" />
+          <span>{isOvertime ? 'Finish & Log' : 'Finish'}</span>
         </motion.button>
       </div>
 
-      {/* Session counter */}
-      <div className="flex justify-center mb-8">
-        <div className="flex items-center gap-2 px-4 py-2 bg-zinc-800/60 rounded-xl">
-          <span className="text-lg" role="img" aria-label="tomato">
-            {'\uD83C\uDF45'}
+      {/* Today Counter */}
+      <div className="flex justify-center mb-6">
+        <div className="flex items-center gap-3 px-4 py-2 bg-card border border-border rounded-xl text-sm">
+          <span className="text-foreground">
+            <span className="font-semibold">{todaySessionsCount}</span>{' '}
+            {todaySessionsCount === 1 ? 'session' : 'sessions'} today
           </span>
-          <span className="text-sm text-zinc-300">
-            <span className="font-semibold text-white">{completedSessions}</span>
-            {' '}
-            {completedSessions === 1 ? 'session' : 'sessions'} today
-          </span>
-          {completedSessions >= 4 && (
-            <span className="text-xs bg-purple-500/20 text-purple-400 px-2 py-0.5 rounded-full">
-              {'\uD83D\uDD25'} On fire!
-            </span>
+          {todayFocusMinutes > 0 && (
+            <>
+              <span className="text-border">·</span>
+              <span className="text-muted-foreground">{todayFocusMinutes} min logged</span>
+            </>
           )}
         </div>
       </div>
 
-      {/* Task selector */}
+      {/* Task Selector */}
       <div className="max-w-md mx-auto">
         <div className="relative" ref={dropdownRef}>
           <button
-            onClick={() => setTaskDropdownOpen(prev => !prev)}
-            className="w-full flex items-center justify-between gap-3 px-4 py-3 bg-zinc-800/60 hover:bg-zinc-800 border border-zinc-700/50 rounded-xl text-left transition-colors"
+            onClick={() => setTaskDropdownOpen((prev) => !prev)}
+            className="w-full flex items-center justify-between gap-3 px-4 py-3 bg-card hover:bg-accent/50 border border-border rounded-xl text-left transition-colors"
           >
             <div className="flex items-center gap-3 min-w-0">
-              <Target className="h-4 w-4 text-zinc-400 shrink-0" />
+              <Target className="h-4 w-4 text-muted-foreground shrink-0" />
               {selectedTask ? (
-                <span className="text-sm text-zinc-200 truncate">
-                  {selectedTask.title}
-                </span>
+                <span className="text-sm text-foreground truncate">{selectedTask.title}</span>
               ) : (
-                <span className="text-sm text-zinc-500">
+                <span className="text-sm text-muted-foreground">
                   Select a task to focus on...
                 </span>
               )}
             </div>
             <div className="flex items-center gap-2 shrink-0">
               {selectedTask && (
-                <button
+                <span
+                  role="button"
+                  tabIndex={0}
                   onClick={(e) => {
                     e.stopPropagation()
-                    selectTask(null)
+                    selectTask(null, null)
                   }}
-                  className="p-0.5 hover:bg-zinc-700 rounded text-zinc-500 hover:text-zinc-300 transition-colors"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.stopPropagation()
+                      selectTask(null, null)
+                    }
+                  }}
+                  className="p-0.5 hover:bg-accent rounded text-muted-foreground hover:text-foreground transition-colors"
                 >
                   <X className="h-3.5 w-3.5" />
-                </button>
+                </span>
               )}
-              <ChevronDown className={`h-4 w-4 text-zinc-500 transition-transform duration-200 ${
-                taskDropdownOpen ? 'rotate-180' : ''
-              }`} />
+              <ChevronDown
+                className={`h-4 w-4 text-muted-foreground transition-transform duration-200 ${
+                  taskDropdownOpen ? 'rotate-180' : ''
+                }`}
+              />
             </div>
           </button>
 
-          {/* Dropdown list */}
           <AnimatePresence>
             {taskDropdownOpen && (
               <motion.div
-                initial={{ opacity: 0, y: -4, scaleY: 0.96 }}
-                animate={{ opacity: 1, y: 0, scaleY: 1 }}
-                exit={{ opacity: 0, y: -4, scaleY: 0.96 }}
-                transition={{ duration: 0.15 }}
-                className="absolute z-50 top-full left-0 right-0 mt-2 bg-zinc-800 border border-zinc-700/50 rounded-xl shadow-xl overflow-hidden"
-                style={{ transformOrigin: 'top' }}
+                initial={{ opacity: 0, y: -4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                className="absolute z-50 top-full left-0 right-0 mt-2 bg-popover border border-border rounded-xl shadow-xl overflow-hidden"
               >
                 <div className="max-h-64 overflow-y-auto py-1">
                   {isLoading ? (
-                    <div className="px-4 py-3 text-sm text-zinc-500">Loading tasks...</div>
+                    <div className="px-4 py-3 text-sm text-muted-foreground">Loading tasks...</div>
                   ) : !tasks || tasks.length === 0 ? (
-                    <div className="px-4 py-3 text-sm text-zinc-500">No incomplete tasks</div>
+                    <div className="px-4 py-3 text-sm text-muted-foreground">No active tasks</div>
                   ) : (
-                    tasks.map(task => (
-                      <button
-                        key={task.id}
-                        onClick={() => selectTask(task.id)}
-                        className={`w-full flex items-center gap-3 px-4 py-2.5 text-left hover:bg-zinc-700/50 transition-colors ${
-                          task.id === selectedTaskId ? 'bg-zinc-700/30' : ''
-                        }`}
-                      >
-                        <span className={`shrink-0 ${priorityColor(task.priority)}`}>
-                          {task.id === selectedTaskId ? (
-                            <Check className="h-4 w-4" />
-                          ) : (
-                            <div className="h-4 w-4 rounded-full border-2 border-current" />
-                          )}
-                        </span>
-                        <span className="text-sm text-zinc-200 truncate">{task.title}</span>
-                        {task.duration_minutes && (
-                          <span className="ml-auto text-xs text-zinc-500 shrink-0">
-                            {task.duration_minutes}m
+                    tasks.map((task) => {
+                      const badge = priorityToBadge(task.priority)
+                      return (
+                        <button
+                          key={task.id}
+                          onClick={() => {
+                            selectTask(task.id, task.title)
+                            setTaskDropdownOpen(false)
+                          }}
+                          className={`w-full flex items-center gap-3 px-4 py-2.5 text-left hover:bg-accent transition-colors ${
+                            task.id === selectedTaskId ? 'bg-accent/60' : ''
+                          }`}
+                        >
+                          <span className={`shrink-0 ${PRIORITY_COLORS[task.priority ?? 0]}`}>
+                            {task.id === selectedTaskId ? (
+                              <Check className="h-4 w-4" />
+                            ) : (
+                              <div className="h-4 w-4 rounded-full border-2 border-current" />
+                            )}
                           </span>
-                        )}
-                      </button>
-                    ))
+                          <span className="text-sm text-foreground truncate flex-1">
+                            {task.title}
+                          </span>
+                          {badge && (
+                            <span className={`text-xs font-medium ${PRIORITY_COLORS[task.priority ?? 0]}`}>
+                              {badge}
+                            </span>
+                          )}
+                          {task.duration_minutes && (
+                            <span className="text-xs text-muted-foreground shrink-0">
+                              {task.duration_minutes}m
+                            </span>
+                          )}
+                        </button>
+                      )
+                    })
                   )}
                 </div>
               </motion.div>
@@ -736,37 +595,58 @@ export default function FocusPage() {
           </AnimatePresence>
         </div>
 
-        {/* Selected task display */}
-        <AnimatePresence>
-          {selectedTask && !taskDropdownOpen && (
-            <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: 'auto' }}
-              exit={{ opacity: 0, height: 0 }}
-              className="mt-3 text-center"
+        {selectedTask && !taskDropdownOpen && (
+          <div className="mt-3 flex items-center justify-between gap-3 px-4 py-2.5 bg-card border border-border rounded-xl">
+            <div className="min-w-0">
+              <p className="text-[11px] text-muted-foreground">Active task</p>
+              <p className="text-sm font-medium text-foreground truncate">{selectedTask.title}</p>
+            </div>
+            <button
+              onClick={() => {
+                completeTask.mutate({ id: selectedTask.id, isCompleted: true })
+                selectTask(null, null)
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/15 text-emerald-500 hover:bg-emerald-600/25 text-xs font-medium shrink-0 transition-colors"
             >
-              <p className="text-xs text-zinc-500">
-                Focusing on
-              </p>
-              <p className="text-sm text-zinc-300 font-medium">
-                {selectedTask.title}
-              </p>
-              {selectedTask.duration_minutes && (
-                <p className="text-xs text-zinc-500 mt-0.5">
-                  Estimated: {selectedTask.duration_minutes} min
-                </p>
-              )}
-            </motion.div>
-          )}
-        </AnimatePresence>
+              <CheckCircle2 className="h-3.5 w-3.5" /> Mark Done
+            </button>
+          </div>
+        )}
       </div>
+    </div>
+  )
+}
 
-      {/* Keyboard shortcuts hint */}
-      <div className="mt-10 text-center">
-        <p className="text-xs text-zinc-600">
-          Tip: Stay on this page to keep the timer running in the tab title
-        </p>
+function ToggleRow({
+  label,
+  hint,
+  checked,
+  onChange,
+}: {
+  label: string
+  hint?: string
+  checked: boolean
+  onChange: (value: boolean) => void
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <div>
+        <p className="text-sm text-foreground">{label}</p>
+        {hint && <p className="text-[11px] text-muted-foreground">{hint}</p>}
       </div>
+      <button
+        type="button"
+        onClick={() => onChange(!checked)}
+        className={`relative w-10 h-[22px] rounded-full transition-colors shrink-0 ${
+          checked ? 'bg-primary' : 'bg-border'
+        }`}
+      >
+        <span
+          className={`absolute top-[3px] left-[3px] w-4 h-4 rounded-full bg-white shadow-sm transition-transform ${
+            checked ? 'translate-x-[18px]' : ''
+          }`}
+        />
+      </button>
     </div>
   )
 }

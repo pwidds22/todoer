@@ -1,45 +1,39 @@
-// Todoer Service Worker v2
-// Handles offline caching, push notifications, and background sync
+// Todoer Service Worker v4
+// Handles offline caching, Web Push nagging reminders, and background action buttons
 
-const CACHE_NAME = 'todoer-v3';
+const CACHE_NAME = 'todoer-v4';
 const STATIC_ASSETS = [
   '/',
   '/app/today',
   '/app/inbox',
   '/app/upcoming',
+  '/app/focus',
   '/app/search',
   '/manifest.json',
   '/icons/icon-192x192.svg',
   '/icons/icon-512x512.svg',
 ];
 
-// API responses now use network-first (same CACHE_NAME) for data freshness
-
-// Install: pre-cache the app shell
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(STATIC_ASSETS);
-    })
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS))
   );
   self.skipWaiting();
 });
 
-// Activate: clean up old caches
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((cacheNames) => {
-      return Promise.all(
+    caches.keys().then((cacheNames) =>
+      Promise.all(
         cacheNames
           .filter((name) => name !== CACHE_NAME)
           .map((name) => caches.delete(name))
-      );
-    })
+      )
+    )
   );
   self.clients.claim();
 });
 
-// Fetch: intelligent caching strategy
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
@@ -47,19 +41,16 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   if (!url.protocol.startsWith('http')) return;
 
-  // Supabase API calls: network-first (ensures fresh data after mutations)
   if (url.hostname.includes('supabase.co') && url.pathname.startsWith('/rest/')) {
     event.respondWith(networkFirst(request));
     return;
   }
 
-  // Next.js API routes: network-first
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/_next/data/')) {
     event.respondWith(networkFirst(request));
     return;
   }
 
-  // Static assets: cache-first
   if (
     url.pathname.startsWith('/_next/static/') ||
     url.pathname.startsWith('/icons/') ||
@@ -73,11 +64,9 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation and everything else: network-first with offline fallback
   event.respondWith(networkFirst(request));
 });
 
-// Cache-first: try cache, fallback to network
 async function cacheFirst(request) {
   const cached = await caches.match(request);
   if (cached) return cached;
@@ -94,7 +83,6 @@ async function cacheFirst(request) {
   }
 }
 
-// Network-first: try network, fallback to cache
 async function networkFirst(request) {
   try {
     const response = await fetch(request);
@@ -107,7 +95,6 @@ async function networkFirst(request) {
     const cached = await caches.match(request);
     if (cached) return cached;
 
-    // For navigation requests, serve the cached app shell
     if (request.mode === 'navigate') {
       const fallback = await caches.match('/app/today');
       if (fallback) return fallback;
@@ -120,11 +107,11 @@ async function networkFirst(request) {
   }
 }
 
-// Push notification handler for the nagging reminder system
+// Push notification handler for the Smart Persistent Nag engine
 self.addEventListener('push', (event) => {
   let data = {
     title: 'Todoer Reminder',
-    body: 'You have tasks that need your attention!',
+    body: 'You have tasks that need your attention.',
     icon: '/icons/icon-192x192.svg',
     badge: '/icons/icon-192x192.svg',
     tag: 'todoer-reminder',
@@ -145,28 +132,46 @@ self.addEventListener('push', (event) => {
     icon: data.icon || '/icons/icon-192x192.svg',
     badge: data.badge || '/icons/icon-192x192.svg',
     tag: data.tag || 'todoer-reminder',
+    renotify: true,
     data: data.data || { url: '/app/today' },
     vibrate: [200, 100, 200],
     requireInteraction: true,
     actions: [
-      { action: 'open', title: 'Open Todoer' },
+      { action: 'complete', title: 'Complete' },
+      { action: 'snooze_15', title: 'Snooze 15m' },
       { action: 'dismiss', title: 'Dismiss' },
     ],
   };
 
-  event.waitUntil(
-    self.registration.showNotification(data.title, options)
-  );
+  event.waitUntil(self.registration.showNotification(data.title, options));
 });
 
-// Notification click handler
+// Notification click + action buttons handler
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  const payload = event.notification.data || {};
+  const action = event.action;
 
-  if (event.action === 'dismiss') return;
+  if (action && ['complete', 'snooze_15', 'dismiss'].includes(action) && payload.actionUrl && payload.actionToken) {
+    event.waitUntil(
+      fetch(payload.actionUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: payload.actionToken, action, snoozeMinutes: 15 }),
+      })
+        .then(() =>
+          self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+            for (const client of clients) {
+              client.postMessage({ type: 'todoer:nag-action-completed', action, entityId: payload.entityId });
+            }
+          })
+        )
+        .catch(() => self.clients.openWindow(payload.url || '/app/today'))
+    );
+    return;
+  }
 
-  const targetUrl = event.notification.data?.url || '/app/today';
-
+  const targetUrl = payload.url || '/app/today';
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {

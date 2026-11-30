@@ -3,6 +3,7 @@ import { persist } from 'zustand/middleware'
 
 interface UIState {
   sidebarOpen: boolean
+  mobileDrawerOpen: boolean
   sidebarCollapsed: boolean
   selectedTaskId: string | null
   taskDetailOpen: boolean
@@ -11,6 +12,7 @@ interface UIState {
 
   toggleSidebar: () => void
   setSidebarOpen: (open: boolean) => void
+  setMobileDrawerOpen: (open: boolean) => void
   setSidebarCollapsed: (collapsed: boolean) => void
   selectTask: (taskId: string | null) => void
   setTaskDetailOpen: (open: boolean) => void
@@ -22,6 +24,7 @@ export const useUIStore = create<UIState>()(
   persist(
     (set) => ({
       sidebarOpen: true,
+      mobileDrawerOpen: false,
       sidebarCollapsed: false,
       selectedTaskId: null,
       taskDetailOpen: false,
@@ -29,10 +32,15 @@ export const useUIStore = create<UIState>()(
       theme: 'dark',
 
       toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
-      setSidebarOpen: (open) => set({ sidebarOpen: open }),
+      setSidebarOpen: (open) => set({ sidebarOpen: open, mobileDrawerOpen: open }),
+      setMobileDrawerOpen: (open) => set({ mobileDrawerOpen: open }),
       setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
       selectTask: (taskId) => set({ selectedTaskId: taskId, taskDetailOpen: !!taskId }),
-      setTaskDetailOpen: (open) => set({ taskDetailOpen: open, selectedTaskId: open ? undefined : null }),
+      setTaskDetailOpen: (open) =>
+        set((s) => ({
+          taskDetailOpen: open,
+          selectedTaskId: open ? s.selectedTaskId : null,
+        })),
       setQuickAddOpen: (open) => set({ quickAddOpen: open }),
       setTheme: (theme) => set({ theme }),
     }),

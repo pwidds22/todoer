@@ -1,18 +1,4 @@
-/**
- * Recurrence utility for calculating next occurrence dates from RRULE strings.
- *
- * Supported RRULE patterns (matching the NLP parser in nlp.ts):
- *   FREQ=DAILY
- *   FREQ=DAILY;INTERVAL=N
- *   FREQ=WEEKLY
- *   FREQ=WEEKLY;BYDAY=MO (or TU, WE, TH, FR, SA, SU)
- *   FREQ=WEEKLY;INTERVAL=N
- *   FREQ=MONTHLY
- *   FREQ=MONTHLY;INTERVAL=N
- *   FREQ=MONTHLY;BYMONTHDAY=N (specific day of month, 1-31)
- *   FREQ=YEARLY
- *   FREQ=YEARLY;INTERVAL=N
- */
+import { getLocalDateString } from './utils'
 
 const DAY_NAMES: Record<string, string> = {
   SU: 'Sunday',
@@ -41,63 +27,42 @@ interface RRuleParts {
   byMonthDay: number | null
 }
 
-/**
- * Convert a number to its ordinal string (1st, 2nd, 3rd, 4th, ... 21st, 22nd, etc.)
- */
 export function ordinalSuffix(n: number): string {
   const mod100 = n % 100
   if (mod100 >= 11 && mod100 <= 13) {
     return `${n}th`
   }
   switch (n % 10) {
-    case 1: return `${n}st`
-    case 2: return `${n}nd`
-    case 3: return `${n}rd`
-    default: return `${n}th`
+    case 1:
+      return `${n}st`
+    case 2:
+      return `${n}nd`
+    case 3:
+      return `${n}rd`
+    default:
+      return `${n}th`
   }
 }
 
-/**
- * Parse an RRULE string into its constituent parts.
- *
- * Examples:
- *   "FREQ=DAILY"                        -> { freq: "DAILY", interval: 1, byDay: null, byMonthDay: null }
- *   "FREQ=WEEKLY;BYDAY=MO"             -> { freq: "WEEKLY", interval: 1, byDay: "MO", byMonthDay: null }
- *   "FREQ=MONTHLY;INTERVAL=2"          -> { freq: "MONTHLY", interval: 2, byDay: null, byMonthDay: null }
- *   "FREQ=MONTHLY;BYMONTHDAY=1"        -> { freq: "MONTHLY", interval: 1, byDay: null, byMonthDay: 1 }
- */
 export function parseRRule(rule: string): RRuleParts {
   const parts: Record<string, string> = {}
   for (const segment of rule.split(';')) {
     const [key, value] = segment.split('=')
     if (key && value) {
-      parts[key.trim()] = value.trim()
+      parts[key.trim().toUpperCase()] = value.trim().toUpperCase()
     }
   }
 
   return {
     freq: parts.FREQ || 'DAILY',
-    interval: parts.INTERVAL ? parseInt(parts.INTERVAL, 10) : 1,
+    interval: parts.INTERVAL ? Math.max(1, parseInt(parts.INTERVAL, 10) || 1) : 1,
     byDay: parts.BYDAY || null,
     byMonthDay: parts.BYMONTHDAY ? parseInt(parts.BYMONTHDAY, 10) : null,
   }
 }
 
-/**
- * Calculate the next occurrence date from a recurrence rule.
- *
- * @param recurrenceRule - An RRULE string (e.g., "FREQ=WEEKLY;BYDAY=MO")
- * @param currentDueDate - The current due date as a "YYYY-MM-DD" string
- * @returns The next occurrence date as a "YYYY-MM-DD" string
- */
-export function getNextOccurrence(
-  recurrenceRule: string,
-  currentDueDate: string
-): string {
+export function getNextOccurrence(recurrenceRule: string, currentDueDate: string): string {
   const { freq, interval, byDay, byMonthDay } = parseRRule(recurrenceRule)
-
-  // Parse the current due date into year/month/day components to avoid
-  // timezone issues. We work entirely in date-only (no time) space.
   const [year, month, day] = currentDueDate.split('-').map(Number)
   const date = new Date(year, month - 1, day)
 
@@ -108,97 +73,63 @@ export function getNextOccurrence(
     }
 
     case 'WEEKLY': {
-      if (byDay && DAY_MAP[byDay] !== undefined) {
-        // Advance to the next occurrence of the specified day of week.
-        // If the current date is already that day, jump ahead by the
-        // interval number of weeks.
-        const targetDay = DAY_MAP[byDay]
-        const currentDay = date.getDay()
-        let daysUntilTarget = targetDay - currentDay
-        if (daysUntilTarget <= 0) {
-          // Target day is today or already passed this week.
-          // Jump to the target day in the next interval-th week.
-          daysUntilTarget += 7 * interval
-        } else if (interval > 1) {
-          // Target day is later this week but interval > 1 means we
-          // should skip ahead by (interval - 1) additional weeks.
-          daysUntilTarget += 7 * (interval - 1)
+      if (byDay) {
+        const targetDays = byDay
+          .split(',')
+          .map((d) => DAY_MAP[d.trim()])
+          .filter((d): d is number => d !== undefined)
+          .sort((a, b) => a - b)
+
+        if (targetDays.length > 0) {
+          const currentDay = date.getDay()
+          // Look for another target day later in the same calendar week (Sun=0..Sat=6)
+          const nextInSameWeek = targetDays.find((d) => d > currentDay)
+          if (nextInSameWeek !== undefined) {
+            date.setDate(date.getDate() + (nextInSameWeek - currentDay))
+          } else {
+            // Jump to the first target day after advancing `interval` weeks
+            const firstTarget = targetDays[0]
+            const daysToSunday = 7 - currentDay
+            const daysForward = daysToSunday + (interval - 1) * 7 + firstTarget
+            date.setDate(date.getDate() + daysForward)
+          }
+          break
         }
-        date.setDate(date.getDate() + daysUntilTarget)
-      } else {
-        // No specific day -- just advance by interval weeks.
-        date.setDate(date.getDate() + 7 * interval)
       }
+      date.setDate(date.getDate() + 7 * interval)
       break
     }
 
     case 'MONTHLY': {
-      // Advance by interval months, clamping to the last day of the
-      // target month if the original day exceeds it (e.g., Jan 31 + 1
-      // month = Feb 28/29).
       const targetDayOfMonth = byMonthDay ?? date.getDate()
       date.setMonth(date.getMonth() + interval, 1)
-      const daysInTargetMonth = new Date(
-        date.getFullYear(),
-        date.getMonth() + 1,
-        0
-      ).getDate()
+      const daysInTargetMonth = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate()
       date.setDate(Math.min(targetDayOfMonth, daysInTargetMonth))
       break
     }
 
     case 'YEARLY': {
-      // Advance by interval years, clamping for leap year edge cases
-      // (e.g., Feb 29 in a leap year -> Feb 28 in a non-leap year).
       const origDay = date.getDate()
       const origMonth = date.getMonth()
       date.setFullYear(date.getFullYear() + interval)
-      // Restore month in case year change shifted it (shouldn't normally)
       date.setMonth(origMonth, 1)
-      const daysInMonth = new Date(
-        date.getFullYear(),
-        origMonth + 1,
-        0
-      ).getDate()
+      const daysInMonth = new Date(date.getFullYear(), origMonth + 1, 0).getDate()
       date.setDate(Math.min(origDay, daysInMonth))
       break
     }
 
     default: {
-      // Unknown frequency -- fall back to daily.
       date.setDate(date.getDate() + interval)
       break
     }
   }
 
-  return formatDate(date)
+  return getLocalDateString(date)
 }
 
 /**
- * Format a Date object as "YYYY-MM-DD".
- */
-function formatDate(date: Date): string {
-  const y = date.getFullYear()
-  const m = String(date.getMonth() + 1).padStart(2, '0')
-  const d = String(date.getDate()).padStart(2, '0')
-  return `${y}-${m}-${d}`
-}
-
-/**
- * Calculate the next due date for a recurring task based on recurrence type.
- *
- * - "fixed" recurrence: the next date is calculated from the original due date,
- *   so the cadence stays anchored to the original schedule regardless of when
- *   the task was actually completed.
- *
- * - "floating" recurrence: the next date is calculated from today, so if the
- *   user completes a weekly task 3 days late, the next occurrence is a full
- *   week from now rather than from the original due date.
- *
- * @param recurrenceRule - The RRULE string
- * @param currentDueDate - The current due date as "YYYY-MM-DD"
- * @param recurrenceType - "fixed" or "floating" (defaults to "fixed")
- * @returns The next due date as "YYYY-MM-DD"
+ * Calculate the next due date for a recurring task.
+ * Supports both 'after_completion' (and legacy 'floating') and 'fixed' schedules.
  */
 export function calculateNextDueDate(
   recurrenceRule: string,
@@ -206,27 +137,39 @@ export function calculateNextDueDate(
   recurrenceType: string | null
 ): string {
   const type = recurrenceType || 'fixed'
-  const today = formatDate(new Date())
+  const today = getLocalDateString(new Date())
 
-  if (type === 'floating' || !currentDueDate) {
-    // Floating: calculate from today.
+  if (type === 'after_completion' || type === 'floating' || !currentDueDate) {
     return getNextOccurrence(recurrenceRule, today)
   }
 
-  // Fixed: calculate from the original due date. If the computed next
-  // date is in the past (because the task was overdue), keep advancing
-  // until we land on a future date.
   let nextDate = getNextOccurrence(recurrenceRule, currentDueDate)
-  while (nextDate <= today) {
+  let guard = 0
+  while (nextDate <= today && guard < 1000) {
     nextDate = getNextOccurrence(recurrenceRule, nextDate)
+    guard++
   }
 
   return nextDate
 }
 
-/**
- * Build an RRULE string from constituent parts.
- */
+export function shiftDateByDelta(
+  sourceDate: string | null,
+  oldAnchor: string | null,
+  newAnchor: string
+): string | null {
+  if (!sourceDate || !oldAnchor) return sourceDate
+  const [sy, sm, sd] = sourceDate.split('-').map(Number)
+  const [oy, om, od] = oldAnchor.split('-').map(Number)
+  const [ny, nm, nd] = newAnchor.split('-').map(Number)
+  const sourceMs = Date.UTC(sy, sm - 1, sd)
+  const oldMs = Date.UTC(oy, om - 1, od)
+  const newMs = Date.UTC(ny, nm - 1, nd)
+  const offsetDays = Math.round((sourceMs - oldMs) / 86_400_000)
+  const shifted = new Date(newMs + offsetDays * 86_400_000)
+  return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}-${String(shifted.getUTCDate()).padStart(2, '0')}`
+}
+
 export function buildRRule(parts: {
   freq: string
   interval?: number
@@ -246,36 +189,15 @@ export function buildRRule(parts: {
   return rule
 }
 
-/**
- * Convert an RRULE string to a human-readable description.
- *
- * Examples:
- *   "FREQ=DAILY"                          -> "Every day"
- *   "FREQ=DAILY;INTERVAL=3"              -> "Every 3 days"
- *   "FREQ=WEEKLY"                        -> "Every week"
- *   "FREQ=WEEKLY;BYDAY=MO"              -> "Every Monday"
- *   "FREQ=WEEKLY;INTERVAL=2"             -> "Every 2 weeks"
- *   "FREQ=WEEKLY;INTERVAL=2;BYDAY=FR"   -> "Every 2 weeks on Friday"
- *   "FREQ=MONTHLY"                       -> "Every month"
- *   "FREQ=MONTHLY;BYMONTHDAY=1"         -> "Every month on the 1st"
- *   "FREQ=MONTHLY;INTERVAL=3"            -> "Every 3 months"
- *   "FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=15" -> "Every 2 months on the 15th"
- *   "FREQ=YEARLY"                        -> "Every year"
- */
 export function describeRRule(rule: string | null | undefined): string {
   if (!rule) return ''
   const { freq, interval, byDay, byMonthDay } = parseRRule(rule)
 
-  // Handle multi-day BYDAY (e.g., "MO,TU,WE,TH,FR")
   let dayDesc: string | null = null
   if (byDay) {
     const dayKeys = byDay.split(',').map((d) => d.trim())
-    // Check for weekdays shorthand
     const weekdays = ['MO', 'TU', 'WE', 'TH', 'FR']
-    if (
-      dayKeys.length === 5 &&
-      weekdays.every((d) => dayKeys.includes(d))
-    ) {
+    if (dayKeys.length === 5 && weekdays.every((d) => dayKeys.includes(d))) {
       dayDesc = 'weekday'
     } else if (dayKeys.length === 1) {
       dayDesc = DAY_NAMES[dayKeys[0]] || dayKeys[0]
@@ -286,8 +208,7 @@ export function describeRRule(rule: string | null | undefined): string {
 
   switch (freq) {
     case 'DAILY':
-      if (interval === 1) return 'Every day'
-      return `Every ${interval} days`
+      return interval === 1 ? 'Every day' : `Every ${interval} days`
 
     case 'WEEKLY':
       if (dayDesc === 'weekday') {
@@ -296,20 +217,17 @@ export function describeRRule(rule: string | null | undefined): string {
       if (interval === 1) {
         return dayDesc ? `Every ${dayDesc}` : 'Every week'
       }
-      const base = `Every ${interval} weeks`
-      return dayDesc ? `${base} on ${dayDesc}` : base
+      return dayDesc ? `Every ${interval} weeks on ${dayDesc}` : `Every ${interval} weeks`
 
     case 'MONTHLY': {
       const monthBase = interval === 1 ? 'Every month' : `Every ${interval} months`
-      if (byMonthDay != null) {
-        return `${monthBase} on the ${ordinalSuffix(byMonthDay)}`
-      }
-      return monthBase
+      return byMonthDay != null
+        ? `${monthBase} on the ${ordinalSuffix(byMonthDay)}`
+        : monthBase
     }
 
     case 'YEARLY':
-      if (interval === 1) return 'Every year'
-      return `Every ${interval} years`
+      return interval === 1 ? 'Every year' : `Every ${interval} years`
 
     default:
       return rule

@@ -147,25 +147,27 @@ export function RecurrencePicker({ value, recurrenceType, onChange }: Recurrence
 
       {/* Dropdown */}
       {isOpen && (
-        <div className="absolute left-0 right-0 top-full mt-1 z-50 bg-zinc-900 border border-zinc-700 rounded-lg shadow-xl overflow-hidden">
+        <div className="absolute left-0 right-0 top-full mt-1 z-50 bg-popover border border-border rounded-lg shadow-xl overflow-hidden">
           {/* Tabs */}
-          <div className="flex border-b border-zinc-700">
+          <div className="flex border-b border-border">
             <button
+              type="button"
               onClick={() => setMode('presets')}
               className={`flex-1 py-2 text-xs font-medium transition-colors ${
                 mode === 'presets'
-                  ? 'text-blue-400 border-b-2 border-blue-400'
-                  : 'text-zinc-400 hover:text-zinc-200'
+                  ? 'text-blue-500 border-b-2 border-blue-500'
+                  : 'text-muted-foreground hover:text-foreground'
               }`}
             >
               Quick
             </button>
             <button
+              type="button"
               onClick={() => setMode('custom')}
               className={`flex-1 py-2 text-xs font-medium transition-colors ${
                 mode === 'custom'
-                  ? 'text-blue-400 border-b-2 border-blue-400'
-                  : 'text-zinc-400 hover:text-zinc-200'
+                  ? 'text-blue-500 border-b-2 border-blue-500'
+                  : 'text-muted-foreground hover:text-foreground'
               }`}
             >
               Custom
@@ -177,23 +179,25 @@ export function RecurrencePicker({ value, recurrenceType, onChange }: Recurrence
               {QUICK_PRESETS.map((preset) => (
                 <button
                   key={preset.rule}
+                  type="button"
                   onClick={() => handlePresetSelect(preset.rule)}
                   className={`w-full text-left px-3 py-2 rounded-md text-sm transition-colors ${
                     value === preset.rule
-                      ? 'bg-blue-500/20 text-blue-300'
-                      : 'text-zinc-300 hover:bg-zinc-800'
+                      ? 'bg-blue-500/15 text-blue-500'
+                      : 'text-foreground hover:bg-accent'
                   }`}
                 >
                   {preset.label}
-                  <span className="text-xs text-zinc-500 ml-2">
+                  <span className="text-xs text-muted-foreground ml-2">
                     {describeRRule(preset.rule)}
                   </span>
                 </button>
               ))}
               {value && (
                 <button
+                  type="button"
                   onClick={handleClear}
-                  className="w-full text-left px-3 py-2 rounded-md text-sm text-red-400 hover:bg-zinc-800 transition-colors"
+                  className="w-full text-left px-3 py-2 rounded-md text-sm text-red-500 hover:bg-red-500/10 transition-colors"
                 >
                   No repeat
                 </button>
@@ -203,14 +207,14 @@ export function RecurrencePicker({ value, recurrenceType, onChange }: Recurrence
             <div className="p-3 space-y-3">
               {/* Frequency + Interval */}
               <div className="flex items-center gap-2">
-                <span className="text-xs text-zinc-400 shrink-0">Every</span>
+                <span className="text-xs text-muted-foreground shrink-0">Every</span>
                 <input
                   type="number"
                   min={1}
                   max={99}
                   value={customInterval}
                   onChange={(e) => setCustomInterval(Math.max(1, parseInt(e.target.value) || 1))}
-                  className="w-14 bg-zinc-800 border border-zinc-700 rounded-md px-2 py-1.5 text-sm text-zinc-100 text-center focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  className="w-14 bg-accent border border-border rounded-md px-2 py-1.5 text-sm text-foreground text-center focus:outline-none focus:ring-1 focus:ring-blue-500"
                 />
                 <select
                   value={customFreq}
@@ -218,7 +222,7 @@ export function RecurrencePicker({ value, recurrenceType, onChange }: Recurrence
                     setCustomFreq(e.target.value)
                     if (e.target.value !== 'WEEKLY') setCustomDays([])
                   }}
-                  className="flex-1 bg-zinc-800 border border-zinc-700 rounded-md px-2 py-1.5 text-sm text-zinc-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  className="flex-1 bg-accent border border-border rounded-md px-2 py-1.5 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-blue-500"
                 >
                   {FREQ_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -231,7 +235,7 @@ export function RecurrencePicker({ value, recurrenceType, onChange }: Recurrence
               {/* Day picker for weekly */}
               {customFreq === 'WEEKLY' && (
                 <div>
-                  <label className="text-xs text-zinc-400 mb-1.5 block">On these days</label>
+                  <label className="text-xs text-muted-foreground mb-1.5 block">On these days</label>
                   <div className="flex gap-1">
                     {DAYS_OF_WEEK.map((day) => (
                       <button
@@ -242,7 +246,7 @@ export function RecurrencePicker({ value, recurrenceType, onChange }: Recurrence
                         className={`w-8 h-8 rounded-full text-xs font-medium transition-all ${
                           customDays.includes(day.key)
                             ? 'bg-blue-500 text-white'
-                            : 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700'
+                            : 'bg-accent text-muted-foreground hover:text-foreground'
                         }`}
                       >
                         {day.label}
@@ -254,15 +258,15 @@ export function RecurrencePicker({ value, recurrenceType, onChange }: Recurrence
 
               {/* Recurrence type */}
               <div>
-                <label className="text-xs text-zinc-400 mb-1.5 block">Schedule type</label>
+                <label className="text-xs text-muted-foreground mb-1.5 block">Schedule type</label>
                 <div className="flex gap-1">
                   <button
                     type="button"
                     onClick={() => handleTypeChange('fixed')}
                     className={`flex-1 py-1.5 rounded-md text-xs font-medium transition-colors ${
                       selectedType === 'fixed'
-                        ? 'bg-blue-500/20 text-blue-300 border border-blue-500/30'
-                        : 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700 border border-zinc-700'
+                        ? 'bg-blue-500/15 text-blue-500 border border-blue-500/30'
+                        : 'bg-accent text-muted-foreground hover:text-foreground border border-border'
                     }`}
                   >
                     Fixed schedule
@@ -272,14 +276,14 @@ export function RecurrencePicker({ value, recurrenceType, onChange }: Recurrence
                     onClick={() => handleTypeChange('after_completion')}
                     className={`flex-1 py-1.5 rounded-md text-xs font-medium transition-colors ${
                       selectedType === 'after_completion'
-                        ? 'bg-blue-500/20 text-blue-300 border border-blue-500/30'
-                        : 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700 border border-zinc-700'
+                        ? 'bg-blue-500/15 text-blue-500 border border-blue-500/30'
+                        : 'bg-accent text-muted-foreground hover:text-foreground border border-border'
                     }`}
                   >
                     After completion
                   </button>
                 </div>
-                <p className="text-[10px] text-zinc-500 mt-1">
+                <p className="text-[10px] text-muted-foreground mt-1">
                   {selectedType === 'fixed'
                     ? 'Next date anchored to the original schedule'
                     : 'Next date calculated from when you complete it'}
@@ -287,8 +291,8 @@ export function RecurrencePicker({ value, recurrenceType, onChange }: Recurrence
               </div>
 
               {/* Preview + Apply */}
-              <div className="flex items-center justify-between pt-1 border-t border-zinc-800">
-                <span className="text-xs text-zinc-400">
+              <div className="flex items-center justify-between pt-1 border-t border-border">
+                <span className="text-xs text-muted-foreground">
                   {describeRRule(
                     buildRRule({
                       freq: customFreq,
@@ -298,6 +302,7 @@ export function RecurrencePicker({ value, recurrenceType, onChange }: Recurrence
                   )}
                 </span>
                 <button
+                  type="button"
                   onClick={handleCustomApply}
                   className="px-3 py-1.5 rounded-md bg-blue-600 text-white text-xs font-medium hover:bg-blue-500 transition-colors"
                 >

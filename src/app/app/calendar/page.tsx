@@ -16,19 +16,13 @@ import {
   endOfWeek,
 } from 'date-fns'
 import { useTasks, useCompleteTask } from '@/hooks/useTasks'
-import { cn, PRIORITY_COLORS } from '@/lib/utils'
+import { useUserSettings } from '@/hooks/useUserSettings'
+import { useUIStore } from '@/stores/ui-store'
+import { cn, PRIORITY_COLORS, PRIORITY_DOT_BG, formatTimeDisplay } from '@/lib/utils'
 import type { Task, Project } from '@/types/database'
 
-// Priority dot fill colors (solid backgrounds for the small dots)
-const PRIORITY_DOT_BG: Record<number, string> = {
-  0: 'bg-zinc-500',
-  1: 'bg-blue-500',
-  2: 'bg-yellow-500',
-  3: 'bg-orange-500',
-  4: 'bg-red-500',
-}
-
-const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const SUNDAY_FIRST = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const MONDAY_FIRST = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 const MAX_VISIBLE_TASKS = 3
 
 type TaskWithProject = Task & { project?: Project | null }
@@ -36,14 +30,16 @@ type TaskWithProject = Task & { project?: Project | null }
 export default function CalendarPage() {
   const [currentMonth, setCurrentMonth] = useState(new Date())
   const [selectedDate, setSelectedDate] = useState<Date | null>(null)
+  const { settings } = useUserSettings()
 
-  // Compute the date range for the visible calendar grid (includes padding days)
+  const weekStartsOn = settings.start_of_week === 1 ? 1 : 0
+  const dayNames = weekStartsOn === 1 ? MONDAY_FIRST : SUNDAY_FIRST
+
   const monthStart = startOfMonth(currentMonth)
   const monthEnd = endOfMonth(currentMonth)
-  const calendarStart = startOfWeek(monthStart, { weekStartsOn: 0 })
-  const calendarEnd = endOfWeek(monthEnd, { weekStartsOn: 0 })
+  const calendarStart = startOfWeek(monthStart, { weekStartsOn })
+  const calendarEnd = endOfWeek(monthEnd, { weekStartsOn })
 
-  // Fetch tasks for the visible range
   const { data: tasks, isLoading } = useTasks({
     dueDateRange: {
       from: format(calendarStart, 'yyyy-MM-dd'),
@@ -51,7 +47,6 @@ export default function CalendarPage() {
     },
   })
 
-  // Build a map of date string -> tasks for fast lookup
   const tasksByDate = useMemo(() => {
     const map: Record<string, TaskWithProject[]> = {}
     if (!tasks) return map
@@ -64,29 +59,24 @@ export default function CalendarPage() {
     return map
   }, [tasks])
 
-  // All calendar days in the grid
   const calendarDays = useMemo(
     () => eachDayOfInterval({ start: calendarStart, end: calendarEnd }),
     [calendarStart.getTime(), calendarEnd.getTime()]
   )
 
-  // Navigation
-  const goToPrevMonth = useCallback(() => setCurrentMonth(prev => subMonths(prev, 1)), [])
-  const goToNextMonth = useCallback(() => setCurrentMonth(prev => addMonths(prev, 1)), [])
+  const goToPrevMonth = useCallback(() => setCurrentMonth((prev) => subMonths(prev, 1)), [])
+  const goToNextMonth = useCallback(() => setCurrentMonth((prev) => addMonths(prev, 1)), [])
   const goToToday = useCallback(() => {
     setCurrentMonth(new Date())
     setSelectedDate(new Date())
   }, [])
 
-  // Get tasks for the selected date
   const selectedDateStr = selectedDate ? format(selectedDate, 'yyyy-MM-dd') : null
-  const selectedDayTasks = selectedDateStr ? (tasksByDate[selectedDateStr] || []) : []
-
-  const totalTasksWithDates = tasks?.filter(t => t.due_date).length || 0
+  const selectedDayTasks = selectedDateStr ? tasksByDate[selectedDateStr] || [] : []
+  const totalTasksWithDates = tasks?.filter((t) => t.due_date).length || 0
 
   return (
     <div className="max-w-5xl mx-auto p-4 sm:p-6">
-      {/* Page header */}
       <div className="mb-6">
         <div className="flex items-center gap-3 mb-1">
           <CalendarDays className="h-6 w-6 text-blue-500" />
@@ -97,9 +87,7 @@ export default function CalendarPage() {
         </p>
       </div>
 
-      {/* Calendar card */}
       <div className="bg-card border border-border rounded-lg overflow-hidden">
-        {/* Month navigation header */}
         <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-border">
           <div className="flex items-center gap-2">
             <button
@@ -116,9 +104,7 @@ export default function CalendarPage() {
             >
               <ChevronRight className="h-5 w-5" />
             </button>
-            <h2 className="text-lg font-semibold ml-2">
-              {format(currentMonth, 'MMMM yyyy')}
-            </h2>
+            <h2 className="text-lg font-semibold ml-2">{format(currentMonth, 'MMMM yyyy')}</h2>
           </div>
           <button
             onClick={goToToday}
@@ -128,9 +114,8 @@ export default function CalendarPage() {
           </button>
         </div>
 
-        {/* Day of week headers */}
         <div className="grid grid-cols-7 border-b border-border">
-          {DAY_NAMES.map(day => (
+          {dayNames.map((day) => (
             <div
               key={day}
               className="px-1 sm:px-2 py-2 text-center text-xs font-medium text-muted-foreground uppercase tracking-wider"
@@ -141,7 +126,6 @@ export default function CalendarPage() {
           ))}
         </div>
 
-        {/* Loading state */}
         {isLoading ? (
           <div className="grid grid-cols-7">
             {Array.from({ length: 35 }).map((_, i) => (
@@ -154,9 +138,8 @@ export default function CalendarPage() {
             ))}
           </div>
         ) : (
-          /* Calendar grid */
           <div className="grid grid-cols-7">
-            {calendarDays.map((day, idx) => {
+            {calendarDays.map((day) => {
               const dateStr = format(day, 'yyyy-MM-dd')
               const dayTasks = tasksByDate[dateStr] || []
               const inCurrentMonth = isSameMonth(day, currentMonth)
@@ -176,7 +159,6 @@ export default function CalendarPage() {
                     isSelected && 'bg-accent/40 ring-1 ring-inset ring-blue-500/50'
                   )}
                 >
-                  {/* Day number */}
                   <div className="flex items-center justify-between mb-0.5 sm:mb-1">
                     <span
                       className={cn(
@@ -196,14 +178,9 @@ export default function CalendarPage() {
                     )}
                   </div>
 
-                  {/* Task indicators */}
                   <div className="space-y-0.5">
-                    {/* Desktop: show short task titles */}
-                    {visibleTasks.map(task => (
-                      <div
-                        key={task.id}
-                        className="hidden sm:flex items-center gap-1 group/task"
-                      >
+                    {visibleTasks.map((task) => (
+                      <div key={task.id} className="hidden sm:flex items-center gap-1">
                         <span
                           className={cn(
                             'h-1.5 w-1.5 rounded-full shrink-0',
@@ -225,17 +202,15 @@ export default function CalendarPage() {
                       </div>
                     ))}
 
-                    {/* Desktop: overflow indicator */}
                     {overflowCount > 0 && (
                       <span className="hidden sm:block text-[10px] text-muted-foreground pl-3">
                         +{overflowCount} more
                       </span>
                     )}
 
-                    {/* Mobile: colored dots only */}
                     {dayTasks.length > 0 && (
                       <div className="flex sm:hidden gap-0.5 flex-wrap mt-0.5">
-                        {dayTasks.slice(0, 5).map(task => (
+                        {dayTasks.slice(0, 5).map((task) => (
                           <span
                             key={task.id}
                             className={cn(
@@ -245,7 +220,9 @@ export default function CalendarPage() {
                           />
                         ))}
                         {dayTasks.length > 5 && (
-                          <span className="text-[9px] text-muted-foreground">+{dayTasks.length - 5}</span>
+                          <span className="text-[9px] text-muted-foreground">
+                            +{dayTasks.length - 5}
+                          </span>
                         )}
                       </div>
                     )}
@@ -257,16 +234,15 @@ export default function CalendarPage() {
         )}
       </div>
 
-      {/* Selected day detail panel */}
       {selectedDate && (
         <SelectedDayPanel
           date={selectedDate}
           tasks={selectedDayTasks}
+          timeFormat={settings.time_format}
           onClearSelection={() => setSelectedDate(null)}
         />
       )}
 
-      {/* Empty state when no tasks have due dates at all */}
       {!isLoading && totalTasksWithDates === 0 && !selectedDate && (
         <div className="mt-6 text-center py-12 bg-card border border-border rounded-lg">
           <CalendarDays className="h-10 w-10 text-muted-foreground mx-auto mb-3" />
@@ -279,35 +255,35 @@ export default function CalendarPage() {
   )
 }
 
-// ── Selected Day Panel ──────────────────────────────────────────
-
-interface SelectedDayPanelProps {
+function SelectedDayPanel({
+  date,
+  tasks,
+  timeFormat,
+  onClearSelection,
+}: {
   date: Date
   tasks: TaskWithProject[]
+  timeFormat: '12h' | '24h'
   onClearSelection: () => void
-}
-
-function SelectedDayPanel({ date, tasks, onClearSelection }: SelectedDayPanelProps) {
+}) {
   const completeTask = useCompleteTask()
+  const { selectTask } = useUIStore()
   const today = isToday(date)
 
-  const incompleteTasks = tasks.filter(t => !t.is_completed)
-  const completedTasks = tasks.filter(t => t.is_completed)
+  const incompleteTasks = tasks.filter((t) => !t.is_completed)
+  const completedTasks = tasks.filter((t) => t.is_completed)
 
   return (
     <div className="mt-4 bg-card border border-border rounded-lg overflow-hidden">
       <div className="flex items-center justify-between px-4 sm:px-5 py-3 border-b border-border">
         <div>
-          <h3 className="font-semibold text-sm">
-            {format(date, 'EEEE, MMMM d, yyyy')}
-          </h3>
+          <h3 className="font-semibold text-sm">{format(date, 'EEEE, MMMM d, yyyy')}</h3>
           <p className="text-xs text-muted-foreground">
-            {today ? 'Today' : ''}{' '}
+            {today ? 'Today · ' : ''}
             {tasks.length === 0
               ? 'No tasks'
-              : `${incompleteTasks.length} task${incompleteTasks.length !== 1 ? 's' : ''}`
-            }
-            {completedTasks.length > 0 && ` \u00b7 ${completedTasks.length} completed`}
+              : `${incompleteTasks.length} task${incompleteTasks.length !== 1 ? 's' : ''}`}
+            {completedTasks.length > 0 && ` · ${completedTasks.length} completed`}
           </p>
         </div>
         <button
@@ -324,16 +300,16 @@ function SelectedDayPanel({ date, tasks, onClearSelection }: SelectedDayPanelPro
         </div>
       ) : (
         <div className="divide-y divide-border">
-          {/* Incomplete tasks */}
-          {incompleteTasks.map(task => (
+          {incompleteTasks.map((task) => (
             <DayPanelTaskItem
               key={task.id}
               task={task}
+              timeFormat={timeFormat}
+              onOpen={() => selectTask(task.id)}
               onToggle={() => completeTask.mutate({ id: task.id, isCompleted: true })}
             />
           ))}
 
-          {/* Completed tasks */}
           {completedTasks.length > 0 && (
             <div>
               <div className="px-4 sm:px-5 py-2 bg-accent/20">
@@ -341,10 +317,12 @@ function SelectedDayPanel({ date, tasks, onClearSelection }: SelectedDayPanelPro
                   Completed ({completedTasks.length})
                 </span>
               </div>
-              {completedTasks.map(task => (
+              {completedTasks.map((task) => (
                 <DayPanelTaskItem
                   key={task.id}
                   task={task}
+                  timeFormat={timeFormat}
+                  onOpen={() => selectTask(task.id)}
                   onToggle={() => completeTask.mutate({ id: task.id, isCompleted: false })}
                 />
               ))}
@@ -356,28 +334,31 @@ function SelectedDayPanel({ date, tasks, onClearSelection }: SelectedDayPanelPro
   )
 }
 
-// ── Day Panel Task Item ─────────────────────────────────────────
-
-interface DayPanelTaskItemProps {
+function DayPanelTaskItem({
+  task,
+  timeFormat,
+  onOpen,
+  onToggle,
+}: {
   task: TaskWithProject
+  timeFormat: '12h' | '24h'
+  onOpen: () => void
   onToggle: () => void
-}
-
-function DayPanelTaskItem({ task, onToggle }: DayPanelTaskItemProps) {
+}) {
   const priorityColor = PRIORITY_COLORS[task.priority ?? 0]
   const dotBg = PRIORITY_DOT_BG[task.priority ?? 0]
 
   return (
-    <div className="flex items-center gap-3 px-4 sm:px-5 py-2.5 hover:bg-accent/30 transition-colors group">
+    <div
+      onClick={onOpen}
+      className="flex items-center gap-3 px-4 sm:px-5 py-2.5 hover:bg-accent/30 transition-colors cursor-pointer"
+    >
       <button
         onClick={(e) => {
           e.stopPropagation()
           onToggle()
         }}
-        className={cn(
-          'shrink-0 transition-colors',
-          priorityColor
-        )}
+        className={cn('shrink-0 transition-colors', priorityColor)}
         aria-label={task.is_completed ? 'Mark as incomplete' : 'Mark as complete'}
       >
         {task.is_completed ? (
@@ -388,43 +369,28 @@ function DayPanelTaskItem({ task, onToggle }: DayPanelTaskItemProps) {
       </button>
 
       <div className="flex-1 min-w-0">
-        <p
-          className={cn(
-            'text-sm',
-            task.is_completed && 'line-through text-muted-foreground'
-          )}
-        >
+        <p className={cn('text-sm', task.is_completed && 'line-through text-muted-foreground')}>
           {task.title}
         </p>
         <div className="flex items-center gap-2 mt-0.5">
           {task.due_time && (
             <span className="text-xs text-muted-foreground">
-              {formatTime(task.due_time)}
+              {formatTimeDisplay(task.due_time, timeFormat)}
             </span>
           )}
           {task.project && (
             <span className="text-xs text-muted-foreground">
               <span
                 className="inline-block h-2 w-2 rounded-sm mr-1"
-                style={{ backgroundColor: (task.project as any).color || '#6b7280' }}
+                style={{ backgroundColor: task.project.color || '#6b7280' }}
               />
-              {(task.project as any).name}
+              {task.project.name}
             </span>
           )}
         </div>
       </div>
 
-      {/* Priority indicator */}
       <span className={cn('h-2 w-2 rounded-full shrink-0', dotBg)} />
     </div>
   )
-}
-
-// ── Helpers ──────────────────────────────────────────────────────
-
-function formatTime(time: string): string {
-  const [h, m] = time.split(':').map(Number)
-  const ampm = h >= 12 ? 'PM' : 'AM'
-  const hour12 = h % 12 || 12
-  return `${hour12}:${m.toString().padStart(2, '0')} ${ampm}`
 }

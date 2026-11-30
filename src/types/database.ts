@@ -39,6 +39,42 @@ export type Database = {
         }
         Relationships: []
       }
+      daily_plans: {
+        Row: {
+          created_at: string | null
+          evening_completed_at: string | null
+          id: string
+          morning_completed_at: string | null
+          plan_date: string
+          reflection_note: string | null
+          top_task_ids: string[] | null
+          updated_at: string | null
+          user_id: string
+        }
+        Insert: {
+          created_at?: string | null
+          evening_completed_at?: string | null
+          id?: string
+          morning_completed_at?: string | null
+          plan_date: string
+          reflection_note?: string | null
+          top_task_ids?: string[] | null
+          updated_at?: string | null
+          user_id: string
+        }
+        Update: {
+          created_at?: string | null
+          evening_completed_at?: string | null
+          id?: string
+          morning_completed_at?: string | null
+          plan_date?: string
+          reflection_note?: string | null
+          top_task_ids?: string[] | null
+          updated_at?: string | null
+          user_id?: string
+        }
+        Relationships: []
+      }
       habit_completions: {
         Row: {
           completed_at: string | null
@@ -73,10 +109,14 @@ export type Database = {
           icon: string | null
           id: string
           is_archived: boolean | null
+          last_nag_at: string | null
+          nag_count: number | null
           nag_enabled: boolean | null
+          nag_interval: number | null
           name: string
           position: number | null
           reminder_time: string | null
+          snooze_until: string | null
           target_count: number | null
           user_id: string
         }
@@ -89,10 +129,14 @@ export type Database = {
           icon?: string | null
           id?: string
           is_archived?: boolean | null
+          last_nag_at?: string | null
+          nag_count?: number | null
           nag_enabled?: boolean | null
+          nag_interval?: number | null
           name: string
           position?: number | null
           reminder_time?: string | null
+          snooze_until?: string | null
           target_count?: number | null
           user_id: string
         }
@@ -105,10 +149,14 @@ export type Database = {
           icon?: string | null
           id?: string
           is_archived?: boolean | null
+          last_nag_at?: string | null
+          nag_count?: number | null
           nag_enabled?: boolean | null
+          nag_interval?: number | null
           name?: string
           position?: number | null
           reminder_time?: string | null
+          snooze_until?: string | null
           target_count?: number | null
           user_id?: string
         }
@@ -261,7 +309,10 @@ export type Database = {
           device_name: string | null
           id: string
           is_active: boolean | null
+          platform: string | null
           subscription: Json
+          token: string | null
+          updated_at: string | null
           user_id: string
         }
         Insert: {
@@ -269,7 +320,10 @@ export type Database = {
           device_name?: string | null
           id?: string
           is_active?: boolean | null
+          platform?: string | null
           subscription: Json
+          token?: string | null
+          updated_at?: string | null
           user_id: string
         }
         Update: {
@@ -277,7 +331,10 @@ export type Database = {
           device_name?: string | null
           id?: string
           is_active?: boolean | null
+          platform?: string | null
           subscription?: Json
+          token?: string | null
+          updated_at?: string | null
           user_id?: string
         }
         Relationships: []
@@ -305,61 +362,61 @@ export type Database = {
           is_sent?: boolean | null
           relative_minutes?: number | null
           remind_at?: string | null
-          task_id?: string
+          task_id: string
         }
         Relationships: []
       }
       shared_accounts: {
         Row: {
+          accepted_at: string | null
+          created_at: string | null
           id: string
           owner_id: string
-          shared_with_id: string | null
           shared_with_email: string
+          shared_with_id: string | null
           status: string
-          created_at: string | null
-          accepted_at: string | null
         }
         Insert: {
+          accepted_at?: string | null
+          created_at?: string | null
           id?: string
           owner_id: string
-          shared_with_id?: string | null
           shared_with_email: string
+          shared_with_id?: string | null
           status?: string
-          created_at?: string | null
-          accepted_at?: string | null
         }
         Update: {
+          accepted_at?: string | null
+          created_at?: string | null
           id?: string
           owner_id?: string
-          shared_with_id?: string | null
           shared_with_email?: string
+          shared_with_id?: string | null
           status?: string
-          created_at?: string | null
-          accepted_at?: string | null
         }
         Relationships: []
       }
       shared_projects: {
         Row: {
-          id: string
-          project_id: string
-          owner_id: string
-          shared_with_id: string
           created_at: string | null
+          id: string
+          owner_id: string
+          project_id: string
+          shared_with_id: string
         }
         Insert: {
-          id?: string
-          project_id: string
-          owner_id: string
-          shared_with_id: string
           created_at?: string | null
+          id?: string
+          owner_id: string
+          project_id: string
+          shared_with_id: string
         }
         Update: {
-          id?: string
-          project_id?: string
-          owner_id?: string
-          shared_with_id?: string
           created_at?: string | null
+          id?: string
+          owner_id?: string
+          project_id?: string
+          shared_with_id?: string
         }
         Relationships: []
       }
@@ -418,6 +475,8 @@ export type Database = {
           is_completed: boolean | null
           is_deleted: boolean | null
           last_nag_at: string | null
+          nag_count: number | null
+          nag_dismissed_at: string | null
           nag_enabled: boolean | null
           nag_interval: number | null
           parent_id: string | null
@@ -447,6 +506,8 @@ export type Database = {
           is_completed?: boolean | null
           is_deleted?: boolean | null
           last_nag_at?: string | null
+          nag_count?: number | null
+          nag_dismissed_at?: string | null
           nag_enabled?: boolean | null
           nag_interval?: number | null
           parent_id?: string | null
@@ -476,6 +537,8 @@ export type Database = {
           is_completed?: boolean | null
           is_deleted?: boolean | null
           last_nag_at?: string | null
+          nag_count?: number | null
+          nag_dismissed_at?: string | null
           nag_enabled?: boolean | null
           nag_interval?: number | null
           parent_id?: string | null
@@ -503,7 +566,6 @@ export type Database = {
   }
 }
 
-// Convenience types
 export type Task = Database['public']['Tables']['tasks']['Row']
 export type TaskInsert = Database['public']['Tables']['tasks']['Insert']
 export type TaskUpdate = Database['public']['Tables']['tasks']['Update']
@@ -515,14 +577,14 @@ export type Label = Database['public']['Tables']['labels']['Row']
 export type LabelInsert = Database['public']['Tables']['labels']['Insert']
 export type Profile = Database['public']['Tables']['profiles']['Row']
 export type Reminder = Database['public']['Tables']['reminders']['Row']
-export type PushSubscription = Database['public']['Tables']['push_subscriptions']['Row']
+export type PushSubscriptionRow = Database['public']['Tables']['push_subscriptions']['Row']
 export type Habit = Database['public']['Tables']['habits']['Row']
 export type HabitCompletion = Database['public']['Tables']['habit_completions']['Row']
 export type PomodoroSession = Database['public']['Tables']['pomodoro_sessions']['Row']
 export type ActivityLog = Database['public']['Tables']['activity_log']['Row']
 export type SharedProject = Database['public']['Tables']['shared_projects']['Row']
+export type DailyPlan = Database['public']['Tables']['daily_plans']['Row']
 
-// Task with relations
 export type TaskWithRelations = Task & {
   project?: Project | null
   section?: Section | null

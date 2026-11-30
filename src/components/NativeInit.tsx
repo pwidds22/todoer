@@ -2,20 +2,29 @@
 
 import { useEffect } from 'react'
 import { isNative } from '@/lib/native/platform'
+import { createClient } from '@/lib/supabase/client'
+import { syncPendingNativeTokenForUser } from '@/lib/native/notifications'
 
 export function NativeInit() {
   useEffect(() => {
     if (!isNative()) return
 
     const listeners: { remove: () => Promise<void> }[] = []
+    const supabase = createClient()
+
+    const {
+      data: { subscription: authSub },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (session?.user) {
+        syncPendingNativeTokenForUser().catch(console.error)
+      }
+    })
 
     const init = async () => {
-      // Status bar
       const { StatusBar, Style } = await import('@capacitor/status-bar')
       await StatusBar.setStyle({ style: Style.Dark })
       await StatusBar.setBackgroundColor({ color: '#0a0a0a' })
 
-      // Keyboard
       const { Keyboard } = await import('@capacitor/keyboard')
       listeners.push(
         await Keyboard.addListener('keyboardWillShow', () => {
@@ -26,21 +35,19 @@ export function NativeInit() {
         })
       )
 
-      // App state — refetch data when returning from background
       const { App } = await import('@capacitor/app')
       listeners.push(
         await App.addListener('appStateChange', ({ isActive }) => {
           if (isActive) {
             window.dispatchEvent(new Event('focus'))
+            window.dispatchEvent(new CustomEvent('todoer:app-foreground'))
           }
         })
       )
 
-      // Push notifications
       const { initPushNotifications } = await import('@/lib/native/notifications')
       await initPushNotifications()
 
-      // Splash screen — hide after init
       const { SplashScreen } = await import('@capacitor/splash-screen')
       await SplashScreen.hide()
     }
@@ -48,6 +55,7 @@ export function NativeInit() {
     init().catch(console.error)
 
     return () => {
+      authSub.unsubscribe()
       listeners.forEach((handle) => handle.remove())
     }
   }, [])

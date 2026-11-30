@@ -2,11 +2,19 @@
 
 import { createClient } from '@/lib/supabase/client'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import type { Task, TaskInsert, TaskUpdate, Project } from '@/types/database'
-import { calculateNextDueDate } from '@/lib/recurrence'
+import type { Task, TaskInsert, TaskUpdate, Project, Label } from '@/types/database'
+import { calculateNextDueDate, shiftDateByDelta } from '@/lib/recurrence'
+import { addDaysLocal, getLocalDateString } from '@/lib/utils'
+import { hapticLight, hapticSuccess } from '@/lib/native/haptics'
 import { toast } from 'sonner'
 
 const supabase = createClient()
+
+export type TaskWithProject = Task & {
+  project?: Project | null
+  section?: { id: string; name: string } | null
+  labels?: Label[]
+}
 
 export function useTasks(filters?: {
   projectId?: string
@@ -19,12 +27,27 @@ export function useTasks(filters?: {
   return useQuery({
     queryKey: ['tasks', filters],
     queryFn: async () => {
+      let labelTaskIds: string[] | null = null
+      if (filters?.labelId) {
+        const { data: tlRows, error: tlError } = await supabase
+          .from('task_labels')
+          .select('task_id')
+          .eq('label_id', filters.labelId)
+        if (tlError) throw tlError
+        labelTaskIds = (tlRows || []).map((r) => r.task_id)
+        if (labelTaskIds.length === 0) return [] as TaskWithProject[]
+      }
+
       let query = supabase
         .from('tasks')
         .select('*, project:projects(*), section:sections(*)')
         .eq('is_deleted', false)
-        .is('parent_id', null) // Only top-level tasks
+        .is('parent_id', null)
         .order('position', { ascending: true })
+
+      if (labelTaskIds) {
+        query = query.in('id', labelTaskIds)
+      }
 
       if (filters?.isCompleted !== undefined) {
         query = query.eq('is_completed', filters.isCompleted)
@@ -46,7 +69,7 @@ export function useTasks(filters?: {
 
       const { data, error } = await query
       if (error) throw error
-      return data as (Task & { project: any; section: any })[]
+      return (data || []) as TaskWithProject[]
     },
   })
 }
@@ -67,15 +90,15 @@ export function useTasksByDate(date: string) {
         .order('position', { ascending: true })
 
       if (error) throw error
-      return (data || []) as (Task & { project: Project | null })[]
+      return (data || []) as TaskWithProject[]
     },
   })
 }
 
 export function useTodayTasks() {
-  const today = new Date().toISOString().split('T')[0]
+  const today = getLocalDateString(new Date())
   return useQuery({
-    queryKey: ['tasks', 'today'],
+    queryKey: ['tasks', 'today', today],
     queryFn: async () => {
       const { data, error } = await supabase
         .from('tasks')
@@ -89,16 +112,17 @@ export function useTodayTasks() {
         .order('priority', { ascending: false })
 
       if (error) throw error
-      return (data || []) as (Task & { project: Project | null })[]
+      return (data || []) as TaskWithProject[]
     },
   })
 }
 
 export function useUpcomingTasks() {
-  const today = new Date().toISOString().split('T')[0]
-  const nextWeek = new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0]
+  const now = new Date()
+  const today = getLocalDateString(now)
+  const nextWeek = addDaysLocal(now, 7)
   return useQuery({
-    queryKey: ['tasks', 'upcoming'],
+    queryKey: ['tasks', 'upcoming', today, nextWeek],
     queryFn: async () => {
       const { data, error } = await supabase
         .from('tasks')
@@ -113,7 +137,7 @@ export function useUpcomingTasks() {
         .order('priority', { ascending: false })
 
       if (error) throw error
-      return (data || []) as (Task & { project: Project | null })[]
+      return (data || []) as TaskWithProject[]
     },
   })
 }
@@ -139,7 +163,8 @@ export function useSubtasks(parentId: string) {
 export function useCreateTask() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: async (task: TaskInsert) => {
+    mutationFn: async (input: TaskInsert & { labelIds?: string[] }) => {
+      const { labelIds, ...task } = input
       const { data, error } = await supabase
         .from('tasks')
         .insert(task)
@@ -147,10 +172,23 @@ export function useCreateTask() {
         .single()
 
       if (error) throw error
-      return data as Task
+      const created = data as Task
+
+      if (labelIds && labelIds.length > 0) {
+        const rows = labelIds.map((labelId) => ({
+          task_id: created.id,
+          label_id: labelId,
+        }))
+        await supabase.from('task_labels').insert(rows)
+      }
+
+      return created
     },
     onSuccess: () => {
+      hapticLight()
       queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      queryClient.invalidateQueries({ queryKey: ['subtasks'] })
+      queryClient.invalidateQueries({ queryKey: ['task-labels'] })
     },
   })
 }
@@ -161,7 +199,7 @@ export function useUpdateTask() {
     mutationFn: async ({ id, ...updates }: TaskUpdate & { id: string }) => {
       const { data, error } = await supabase
         .from('tasks')
-        .update(updates)
+        .update({ ...updates, updated_at: new Date().toISOString() })
         .eq('id', id)
         .select()
         .single()
@@ -176,16 +214,68 @@ export function useUpdateTask() {
   })
 }
 
+export function useSnoozeTask() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async ({ id, minutes }: { id: string; minutes: number }) => {
+      const snoozeUntil = new Date(Date.now() + minutes * 60_000).toISOString()
+      const { data, error } = await supabase
+        .from('tasks')
+        .update({
+          snooze_until: snoozeUntil,
+          nag_count: 0,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', id)
+        .select()
+        .single()
+      if (error) throw error
+      return { task: data as Task, minutes }
+    },
+    onSuccess: ({ task, minutes }) => {
+      hapticLight()
+      queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      toast(`Snoozed for ${minutes}m`, { description: task.title })
+    },
+  })
+}
+
+export function useDismissTaskNag() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const nowIso = new Date().toISOString()
+      const { data, error } = await supabase
+        .from('tasks')
+        .update({
+          nag_enabled: false,
+          snooze_until: null,
+          nag_dismissed_at: nowIso,
+          updated_at: nowIso,
+        })
+        .eq('id', id)
+        .select()
+        .single()
+      if (error) throw error
+      return data as Task
+    },
+    onSuccess: (task) => {
+      queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      toast('Nag dismissed', { description: task.title })
+    },
+  })
+}
+
 export function useCompleteTask() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: async ({ id, isCompleted }: { id: string; isCompleted: boolean }) => {
-      // Complete (or uncomplete) the current task.
       const { data, error } = await supabase
         .from('tasks')
         .update({
           is_completed: isCompleted,
           completed_at: isCompleted ? new Date().toISOString() : null,
+          snooze_until: isCompleted ? null : undefined,
         })
         .eq('id', id)
         .select()
@@ -194,13 +284,19 @@ export function useCompleteTask() {
       if (error) throw error
 
       const completedTask = data as Task
+      let spawnedTaskId: string | null = null
 
-      // If we are completing a recurring task, create the next occurrence.
+      // If completing a recurring task, create the next occurrence and copy labels
       if (isCompleted && completedTask.recurrence_rule) {
         const nextDueDate = calculateNextDueDate(
           completedTask.recurrence_rule,
           completedTask.due_date,
           completedTask.recurrence_type
+        )
+        const nextStartDate = shiftDateByDelta(
+          completedTask.start_date,
+          completedTask.due_date,
+          nextDueDate
         )
 
         const nextTask: TaskInsert = {
@@ -213,7 +309,7 @@ export function useCompleteTask() {
           parent_id: completedTask.parent_id,
           due_date: nextDueDate,
           due_time: completedTask.due_time,
-          start_date: completedTask.start_date,
+          start_date: nextStartDate,
           start_time: completedTask.start_time,
           duration_minutes: completedTask.duration_minutes,
           recurrence_rule: completedTask.recurrence_rule,
@@ -225,46 +321,63 @@ export function useCompleteTask() {
           is_completed: false,
           completed_at: null,
           is_deleted: false,
+          last_nag_at: null,
+          snooze_until: null,
         }
 
-        const { error: insertError } = await supabase
+        const { data: inserted, error: insertError } = await supabase
           .from('tasks')
           .insert(nextTask)
+          .select('id')
+          .single()
 
         if (insertError) throw insertError
+        spawnedTaskId = inserted?.id ?? null
+
+        if (spawnedTaskId) {
+          const { data: existingLabels } = await supabase
+            .from('task_labels')
+            .select('label_id')
+            .eq('task_id', completedTask.id)
+
+          if (existingLabels && existingLabels.length > 0) {
+            await supabase.from('task_labels').insert(
+              existingLabels.map((l) => ({
+                task_id: spawnedTaskId!,
+                label_id: l.label_id,
+              }))
+            )
+          }
+        }
       }
 
-      return completedTask
+      return { completedTask, spawnedTaskId }
     },
-    onSuccess: (completedTask) => {
+    onSuccess: ({ completedTask, spawnedTaskId }) => {
       queryClient.invalidateQueries({ queryKey: ['tasks'] })
       queryClient.invalidateQueries({ queryKey: ['subtasks'] })
+      queryClient.invalidateQueries({ queryKey: ['stats'] })
 
-      // Show undo toast when completing (not uncompleting)
       if (completedTask.is_completed) {
-        toast(`Task completed`, {
+        hapticSuccess()
+        toast('Task completed', {
           description: completedTask.title,
           action: {
             label: 'Undo',
             onClick: async () => {
-              // If a recurring task spawned a next occurrence, delete it
-              if (completedTask.recurrence_rule) {
-                const { data: nextTasks } = await supabase
+              if (spawnedTaskId) {
+                await supabase
                   .from('tasks')
-                  .select('id')
-                  .eq('title', completedTask.title)
-                  .eq('is_completed', false)
-                  .eq('is_deleted', false)
-                  .neq('id', completedTask.id)
-                  .order('created_at', { ascending: false })
-                  .limit(1)
-                if (nextTasks && nextTasks.length > 0) {
-                  await supabase.from('tasks').update({ is_deleted: true }).eq('id', nextTasks[0].id)
-                }
+                  .update({ is_deleted: true, deleted_at: new Date().toISOString() })
+                  .eq('id', spawnedTaskId)
               }
-              await supabase.from('tasks').update({ is_completed: false, completed_at: null }).eq('id', completedTask.id)
+              await supabase
+                .from('tasks')
+                .update({ is_completed: false, completed_at: null })
+                .eq('id', completedTask.id)
               queryClient.invalidateQueries({ queryKey: ['tasks'] })
               queryClient.invalidateQueries({ queryKey: ['subtasks'] })
+              queryClient.invalidateQueries({ queryKey: ['stats'] })
             },
           },
         })
@@ -277,8 +390,11 @@ export function useDeleteTask() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: async (id: string) => {
-      // Fetch the task first so we can show its title and undo
-      const { data: taskData } = await supabase.from('tasks').select('title').eq('id', id).single()
+      const { data: taskData } = await supabase
+        .from('tasks')
+        .select('title')
+        .eq('id', id)
+        .single()
 
       const { error } = await supabase
         .from('tasks')
@@ -286,18 +402,23 @@ export function useDeleteTask() {
         .eq('id', id)
 
       if (error) throw error
-      return { id, title: (taskData as any)?.title || 'Task' }
+      return { id, title: taskData?.title || 'Task' }
     },
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      queryClient.invalidateQueries({ queryKey: ['stats'] })
 
       toast('Task deleted', {
         description: result.title,
         action: {
           label: 'Undo',
           onClick: async () => {
-            await supabase.from('tasks').update({ is_deleted: false, deleted_at: null }).eq('id', result.id)
+            await supabase
+              .from('tasks')
+              .update({ is_deleted: false, deleted_at: null })
+              .eq('id', result.id)
             queryClient.invalidateQueries({ queryKey: ['tasks'] })
+            queryClient.invalidateQueries({ queryKey: ['stats'] })
           },
         },
       })
@@ -309,11 +430,11 @@ export function useReorderTasks() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: async (tasks: { id: string; position: number }[]) => {
-      // Update positions in batch
-      const updates = tasks.map(({ id, position }) =>
-        supabase.from('tasks').update({ position }).eq('id', id)
+      await Promise.all(
+        tasks.map(({ id, position }) =>
+          supabase.from('tasks').update({ position }).eq('id', id)
+        )
       )
-      await Promise.all(updates)
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['tasks'] })
@@ -331,8 +452,43 @@ export function useTaskLabels(taskId: string) {
         .eq('task_id', taskId)
 
       if (error) throw error
-      return data?.map(tl => (tl as any).labels) || []
+      return (data || [])
+        .map((tl) => (tl as unknown as { labels: Label | null }).labels)
+        .filter((l): l is Label => l !== null)
     },
     enabled: !!taskId,
+  })
+}
+
+export function useToggleTaskLabel() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async ({
+      taskId,
+      labelId,
+      assigned,
+    }: {
+      taskId: string
+      labelId: string
+      assigned: boolean
+    }) => {
+      if (assigned) {
+        const { error } = await supabase
+          .from('task_labels')
+          .delete()
+          .eq('task_id', taskId)
+          .eq('label_id', labelId)
+        if (error) throw error
+      } else {
+        const { error } = await supabase
+          .from('task_labels')
+          .insert({ task_id: taskId, label_id: labelId })
+        if (error) throw error
+      }
+    },
+    onSuccess: (_data, variables) => {
+      queryClient.invalidateQueries({ queryKey: ['task-labels', variables.taskId] })
+      queryClient.invalidateQueries({ queryKey: ['tasks'] })
+    },
   })
 }

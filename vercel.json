@@ -5,6 +5,10 @@
   "buildCommand": "npm run build",
   "installCommand": "npm install --legacy-peer-deps",
   "regions": ["iad1"],
+  "rewrites": [
+    { "source": "/app/project/:id", "destination": "/app/project/_.html" },
+    { "source": "/app/label/:id", "destination": "/app/label/_.html" }
+  ],
   "headers": [
     {
       "source": "/sw.js",
